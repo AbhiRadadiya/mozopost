@@ -4,11 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { Modal } from "@/components/ui/Modal";
 
 const PT = [
   { label: "Personal Details", icon: "⛢" },
   { label: "Warehouse", icon: "⌂" },
-  { label: "Address", icon: "⌖" },
   { label: "GST", icon: "▤" },
   { label: "Bank Accounts", icon: "▢" },
   { label: "TPL Priorities", icon: "⛟" },
@@ -19,7 +19,6 @@ const PT = [
 const KNOWN_TABS = [
   "Personal Details",
   "Warehouse",
-  "Address",
   "GST",
   "Bank Accounts",
   "TPL Priorities",
@@ -65,26 +64,12 @@ export default function ProfilePage() {
   const [draggedReturnIndex, setDraggedReturnIndex] = useState<number | null>(null);
 
   // Warehouse Addresses state
-  const [addresses, setAddresses] = useState([
-    {
-      id: "a0",
-      name: "pira surat-500",
-      isDefault: true,
-      line: "3rd, near pira homes, canal road, surat, gujarat - 395006",
-      contact: "classiq",
-      phone: "7600881804",
-      sundayEnabled: false,
-    },
-    {
-      id: "a1",
-      name: "DL500",
-      isDefault: false,
-      line: "Wz 14/01, Ground Floor, Budella Village, Near Baba Ambedkar College, Vikas Puri, west delhi - 110018",
-      contact: "classiq",
-      phone: "7600881804",
-      sundayEnabled: false,
-    },
-  ]);
+  const [addresses, setAddresses] = useState<any[]>([]);
+  const [showWarehouseModal, setShowWarehouseModal] = useState(false);
+  const [newWarehouse, setNewWarehouse] = useState({
+    name: "", contact_name: "", contact_phone: "",
+    address_line1: "", city: "", state: "", pincode: "", is_default: false
+  });
 
   // Brand Settings state
   const [brandForm, setBrandForm] = useState({
@@ -104,7 +89,10 @@ export default function ProfilePage() {
   async function loadSettings() {
     setFetching(true);
     try {
-      const res = await api.get<any>("/settings");
+      const [res, wRes] = await Promise.all([
+        api.get<any>("/settings"),
+        api.get<any>("/warehouses"),
+      ]);
       const data = res.data;
       if (data?.profile) {
         setCompanyName(data.profile.business_name || "");
@@ -118,6 +106,7 @@ export default function ProfilePage() {
         setBankAccountNumber(data.billing.bank_account_number || "");
         setBankIfsc(data.billing.bank_ifsc || "");
       }
+      setAddresses(wRes.data.warehouses || []);
     } catch (err) {
       console.error("Failed to load settings:", err);
     } finally {
@@ -164,15 +153,43 @@ export default function ProfilePage() {
     }
   }
 
-  function toggleSunday(id: string) {
-    setAddresses((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, sundayEnabled: !a.sundayEnabled } : a))
-    );
+  async function handleAddWarehouse() {
+    try {
+      setLoading(true);
+      await api.post("/warehouses", newWarehouse);
+      await loadSettings();
+      setShowWarehouseModal(false);
+      setNewWarehouse({ name: "", contact_name: "", contact_phone: "", address_line1: "", city: "", state: "", pincode: "", is_default: false });
+    } catch (err) {
+      alert(apiErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
   }
 
-  function removeAddress(id: string) {
-    if (confirm("Are you sure you want to delete this address?")) {
-      setAddresses((prev) => prev.filter((a) => a.id !== id));
+  async function setWarehouseDefault(id: string) {
+    try {
+      setLoading(true);
+      await api.patch(`/warehouses/${id}`, { is_default: true });
+      await loadSettings();
+    } catch (err) {
+      alert(apiErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function removeAddress(id: string) {
+    if (confirm("Are you sure you want to delete this warehouse?")) {
+      try {
+        setLoading(true);
+        await api.delete(`/warehouses/${id}`);
+        await loadSettings();
+      } catch (err) {
+        alert(apiErrorMessage(err));
+      } finally {
+        setLoading(false);
+      }
     }
   }
 
@@ -293,7 +310,7 @@ export default function ProfilePage() {
   }
 
   const isPersonalTab = profileTab === "Personal Details";
-  const isWarehouseTab = profileTab === "Warehouse" || profileTab === "Address";
+  const isWarehouseTab = profileTab === "Warehouse";
   const isGstTab = profileTab === "GST";
   const isBankTab = profileTab === "Bank Accounts";
   const isTplTab = profileTab === "TPL Priorities";
@@ -397,48 +414,58 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* ── WAREHOUSE / ADDRESS TAB ── */}
+      {/* ── WAREHOUSE TAB ── */}
       {isWarehouseTab && (
         <div className="bg-white border border-[#E2D4B8] border-t-[3px] border-t-[#546B41] rounded-[14px] p-[24px] mt-[22px]">
           <div className="flex items-center justify-between">
             <div className="text-[16px] font-semibold text-[#2F3A22]">
-              ⌂ Addresses <span className="text-[#8A9270] font-normal text-[13px]">({addresses.length}/20)</span>
+              ⌂ Warehouses <span className="text-[#8A9270] font-normal text-[13px]">({addresses.length})</span>
             </div>
             <button
-              onClick={() => alert("Add Address Modal")}
+              onClick={() => setShowWarehouseModal(true)}
               className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-medium hover:bg-[#E0E7CE] cursor-pointer"
             >
-              + Add New Address
+              + Add New Warehouse
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px] mt-[18px]">
             {addresses.map((a) => (
               <div key={a.id} className="bg-[#FFF8EC] border border-[#E2D4B8] rounded-[12px] p-[18px] relative">
-                {a.isDefault && (
+                {a.is_default && (
                   <span className="absolute top-[16px] right-[16px] text-[10px] text-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded-[5px] px-[9px] py-[3px] font-semibold">
                     ✓ Default
                   </span>
                 )}
                 <div className="text-[15px] font-semibold text-[#2F3A22]">{a.name}</div>
-                <div className="text-[12px] text-[#6B7556] mt-[12px] leading-[1.6]">⌖ {a.line}</div>
-                <div className="text-[12px] text-[#8A9270] mt-[10px]">⛢ {a.contact}</div>
-                <div className="text-[12px] text-[#8A9270] font-mono mt-[5px]">✆ {a.phone}</div>
+                <div className="text-[12px] text-[#6B7556] mt-[12px] leading-[1.6]">⌖ {a.address_line1}, {a.city}, {a.state} - {a.pincode}</div>
+                <div className="text-[12px] text-[#8A9270] mt-[10px]">⛢ {a.contact_name || "N/A"}</div>
+                <div className="text-[12px] text-[#8A9270] font-mono mt-[5px]">✆ {a.contact_phone || "N/A"}</div>
                 <button
-                  onClick={() => toggleSunday(a.id)}
-                  className="flex items-center gap-[9px] mt-[14px] text-[12px] text-[#6B7556] cursor-pointer select-none"
+                  onClick={() => setWarehouseDefault(a.id)}
+                  disabled={a.is_default || loading}
+                  className="flex items-center gap-[9px] mt-[14px] text-[12px] text-[#6B7556] cursor-pointer select-none disabled:opacity-50"
                 >
-                  <span className={`w-[16px] h-[16px] rounded-[4px] border border-[#CBD7B5] bg-white flex items-center justify-center text-[10px] text-[#546B41] shrink-0`}>
-                    {a.sundayEnabled ? "✓" : ""}
+                  <span className={`w-[16px] h-[16px] rounded-[4px] border border-[#CBD7B5] flex items-center justify-center text-[10px] text-[#546B41] shrink-0 ${a.is_default ? 'bg-[#EDF0E4]' : 'bg-white'}`}>
+                    {a.is_default ? "✓" : ""}
                   </span>
-                  <span>Enable Sunday pickup alignment</span>
+                  <span>{a.is_default ? "Default Warehouse" : "Set as Default"}</span>
                 </button>
                 <div className="border-t border-[#EADFC8] mt-[14px] pt-[12px] flex justify-end gap-[18px]">
-                  <button onClick={() => removeAddress(a.id)} className="text-[#B4623F] text-[14px] cursor-pointer">
-                    🗑
+                  <button onClick={() => removeAddress(a.id)} className="text-red-600 cursor-pointer hover:text-red-700 transition-colors flex items-center justify-center p-1 rounded-md hover:bg-red-50" title="Delete Warehouse">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 6h18"></path>
+                      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+                      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+                    </svg>
                   </button>
                 </div>
               </div>
             ))}
+            {addresses.length === 0 && (
+              <div className="col-span-2 text-center py-8 text-[13px] text-[#8A9270]">
+                No warehouses found. Please add a warehouse to fulfill orders.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -770,6 +797,60 @@ export default function ProfilePage() {
           {profileTab} — configure your {profileTab} details here.
         </div>
       )}
+
+      {/* ── ADD WAREHOUSE MODAL ── */}
+      <Modal
+        isOpen={showWarehouseModal}
+        onClose={() => setShowWarehouseModal(false)}
+        title="Add New Warehouse"
+        width="500px"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-[12px] text-[#6B7556] mb-[6px]">Warehouse Name *</label>
+            <input type="text" value={newWarehouse.name} onChange={(e) => setNewWarehouse({...newWarehouse, name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" placeholder="e.g. Surat Primary Hub" />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Name</label>
+              <input type="text" value={newWarehouse.contact_name} onChange={(e) => setNewWarehouse({...newWarehouse, contact_name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+            <div>
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Phone</label>
+              <input type="text" value={newWarehouse.contact_phone} onChange={(e) => setNewWarehouse({...newWarehouse, contact_phone: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[12px] text-[#6B7556] mb-[6px]">Address Line 1 *</label>
+            <input type="text" value={newWarehouse.address_line1} onChange={(e) => setNewWarehouse({...newWarehouse, address_line1: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+          </div>
+          <div className="grid grid-cols-3 gap-4">
+            <div>
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">City *</label>
+              <input type="text" value={newWarehouse.city} onChange={(e) => setNewWarehouse({...newWarehouse, city: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+            <div>
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">State *</label>
+              <input type="text" value={newWarehouse.state} onChange={(e) => setNewWarehouse({...newWarehouse, state: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+            <div>
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Pincode *</label>
+              <input type="text" value={newWarehouse.pincode} onChange={(e) => setNewWarehouse({...newWarehouse, pincode: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 mt-2">
+            <input type="checkbox" id="is_default_wh" checked={newWarehouse.is_default} onChange={(e) => setNewWarehouse({...newWarehouse, is_default: e.target.checked})} className="accent-[#546B41] cursor-pointer" />
+            <label htmlFor="is_default_wh" className="text-[13px] text-[#2F3A22] cursor-pointer">Set as default warehouse</label>
+          </div>
+          <button 
+            onClick={handleAddWarehouse} 
+            disabled={loading}
+            className="w-full mt-4 bg-[#546B41] text-[#FFF8EC] rounded-[8px] py-[11px] font-semibold hover:bg-[#455835] transition-colors disabled:opacity-50"
+          >
+            {loading ? "Saving..." : "Add Warehouse"}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

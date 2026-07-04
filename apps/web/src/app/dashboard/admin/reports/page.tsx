@@ -85,27 +85,14 @@ export default function UnifiedAnalyticsPage() {
     "Net Profit": m.net_profit,
   })).reverse();
 
-  // If no financial data, mock some for visual testing as the DB might be empty
-  const hasFinData = financialChartData.length > 0;
-  const renderFinData = hasFinData ? financialChartData : [
-    { name: "2023-11", Revenue: 1200000, "Net Profit": 150000 },
-    { name: "2023-12", Revenue: 1800000, "Net Profit": 220000 },
-    { name: "2024-01", Revenue: 2100000, "Net Profit": 310000 },
-    { name: "2024-02", Revenue: 1950000, "Net Profit": 280000 },
-    { name: "2024-03", Revenue: 2500000, "Net Profit": 390000 },
-    { name: "2024-04", Revenue: 3200000, "Net Profit": 480000 },
-  ];
+  const renderFinData = financialChartData;
 
   const acquisitionData = (growth?.monthly || []).map((m: any) => ({
     name: m.month,
     Merchants: m.new_merchants
   })).reverse();
 
-  const renderAcqData = acquisitionData.length > 0 ? acquisitionData : [
-    { name: "2023-11", Merchants: 12 }, { name: "2023-12", Merchants: 19 },
-    { name: "2024-01", Merchants: 15 }, { name: "2024-02", Merchants: 22 },
-    { name: "2024-03", Merchants: 28 }, { name: "2024-04", Merchants: 35 },
-  ];
+  const renderAcqData = acquisitionData;
 
   const courierChartData = couriers.map(c => ({
     name: c.name,
@@ -226,31 +213,35 @@ export default function UnifiedAnalyticsPage() {
             </div>
           </div>
           <div className="h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={renderFinData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2F3A22" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#2F3A22" stopOpacity={0}/>
-                  </linearGradient>
-                  <linearGradient id="colorNet" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#546B41" stopOpacity={0.3}/>
-                    <stop offset="95%" stopColor="#546B41" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2D4B8" opacity={0.5} />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} tickFormatter={(val) => `₹${val/1000}K`} />
-                <Tooltip 
-                  contentStyle={{ borderRadius: '12px', border: '1px solid #E2D4B8', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', fontSize: '13px', fontWeight: 'bold' }}
-                  itemStyle={{ fontWeight: 700 }}
-                  formatter={(val: number) => formatCurrency(val)}
-                />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', fontWeight: 600, paddingTop: '10px' }}/>
-                <Area type="monotone" dataKey="Revenue" stroke="#2F3A22" strokeWidth={3} fillOpacity={1} fill="url(#colorRev)" />
-                <Area type="monotone" dataKey="Net Profit" stroke="#546B41" strokeWidth={3} fillOpacity={1} fill="url(#colorNet)" />
-              </AreaChart>
-            </ResponsiveContainer>
+            {renderFinData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={renderFinData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#2F3A22" stopOpacity={0.2}/>
+                      <stop offset="95%" stopColor="#2F3A22" stopOpacity={0}/>
+                    </linearGradient>
+                    <linearGradient id="colorNet" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#546B41" stopOpacity={0.3}/>
+                      <stop offset="95%" stopColor="#546B41" stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2D4B8" opacity={0.5} />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} tickFormatter={(val) => `₹${val/1000}K`} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: '1px solid #E2D4B8', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', fontSize: '13px', fontWeight: 'bold' }}
+                    itemStyle={{ fontWeight: 700 }}
+                    formatter={(val: number) => formatCurrency(val)}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', fontWeight: 600, paddingTop: '10px' }}/>
+                  <Area type="monotone" dataKey="Revenue" stroke="#2F3A22" strokeWidth={3} fillOpacity={1} fill="url(#colorRev)" />
+                  <Area type="monotone" dataKey="Net Profit" stroke="#546B41" strokeWidth={3} fillOpacity={1} fill="url(#colorNet)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-[13px] font-semibold text-[#8A9270]">No financial data available yet.</div>
+            )}
           </div>
         </div>
 
@@ -261,18 +252,22 @@ export default function UnifiedAnalyticsPage() {
             <p className="text-[12px] text-[#8A9270]">New signups per month</p>
           </div>
           <div className="h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={renderAcqData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2D4B8" opacity={0.5} />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} />
-                <Tooltip 
-                  cursor={{ fill: '#EDF0E4' }}
-                  contentStyle={{ borderRadius: '12px', border: '1px solid #E2D4B8', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', fontSize: '13px', fontWeight: 'bold' }}
-                />
-                <Bar dataKey="Merchants" fill="#A9842E" radius={[4, 4, 0, 0]} maxBarSize={40} />
-              </BarChart>
-            </ResponsiveContainer>
+            {renderAcqData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={renderAcqData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2D4B8" opacity={0.5} />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#8A9270' }} />
+                  <Tooltip 
+                    cursor={{ fill: '#EDF0E4' }}
+                    contentStyle={{ borderRadius: '12px', border: '1px solid #E2D4B8', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', fontSize: '13px', fontWeight: 'bold' }}
+                  />
+                  <Bar dataKey="Merchants" fill="#A9842E" radius={[4, 4, 0, 0]} maxBarSize={40} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-[13px] font-semibold text-[#8A9270]">No acquisition data available yet.</div>
+            )}
           </div>
         </div>
 

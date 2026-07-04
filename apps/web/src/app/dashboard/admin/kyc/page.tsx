@@ -139,6 +139,8 @@ export default function KycPage() {
     setAdditionalRate("");
     setCodFixed("");
     setCodPct("");
+    setPaymentCycle(seller.payment_cycle || "weekly");
+    setCreditLimit(seller.credit_limit || 0);
     setModal("approve");
   }
 
@@ -323,8 +325,8 @@ export default function KycPage() {
           <div className="grid grid-cols-2 gap-[9px]">
             {[
               { id: "gstin", label: "GSTIN", value: selectedSeller?.gstin || "Pending" },
-              { id: "kyc", label: "KYC Docs", value: "Aadhaar / PAN" },
-              { id: "bank", label: "Bank A/c", value: "Verified via Penny Drop" },
+              { id: "kyc", label: "KYC Docs", value: selectedSeller?.pan ? `PAN: ${selectedSeller.pan}` : "Pending" },
+              { id: "bank", label: "Bank A/c", value: selectedSeller?.bank_account_number ? `A/C: ${selectedSeller.bank_account_number}` : "Pending" },
               { id: "agreement", label: "Agreement", value: "Digitally Signed" }
             ].map(doc => {
               const ok = !!kycDocs[doc.id];
@@ -343,9 +345,14 @@ export default function KycPage() {
           {/* 2. Payment cycle */}
           <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">② Payment / Settlement Cycle</div>
           <div className="flex gap-[8px] flex-wrap">
-            {["Daily", "Weekly", "Bi-weekly", "Monthly"].map(c => (
-              <div key={c} onClick={() => setPaymentCycle(c)} className={`px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${paymentCycle === c ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}>
-                {c}
+            {[
+              { id: "D1", label: "Daily (D+1)" },
+              { id: "D2", label: "Daily (D+2)" },
+              { id: "weekly", label: "Weekly" },
+              { id: "custom", label: "Custom" }
+            ].map(c => (
+              <div key={c.id} onClick={() => setPaymentCycle(c.id)} className={`px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${paymentCycle === c.id ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}>
+                {c.label}
               </div>
             ))}
           </div>
@@ -358,9 +365,9 @@ export default function KycPage() {
               <div className="flex items-center justify-between gap-[8px]">
                 <span className="text-[12px] text-[#6b7556]">Credit Limit (₹)</span>
                 <div className="flex items-center gap-[7px]">
-                  <span onClick={() => setCreditLimit(Math.max(0, creditLimit - 5000))} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors">−</span>
-                  <span className="min-w-[64px] text-center font-mono-nb text-[13px] font-bold text-[#546b41]">{creditLimit}</span>
-                  <span onClick={() => setCreditLimit(creditLimit + 5000)} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors">+</span>
+                  <span onClick={() => setCreditLimit(Math.max(0, creditLimit - 5000))} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors select-none">−</span>
+                  <input type="number" min="0" value={creditLimit} onChange={(e) => setCreditLimit(parseInt(e.target.value) || 0)} className="w-[80px] text-center font-mono-nb text-[13px] font-bold text-[#546b41] bg-transparent border-b border-[#546b41] outline-none" />
+                  <span onClick={() => setCreditLimit(creditLimit + 5000)} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors select-none">+</span>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-[8px] col-span-2 pt-[4px] border-t border-dashed border-[#e2d4b8]">

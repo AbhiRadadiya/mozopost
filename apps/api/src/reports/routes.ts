@@ -145,12 +145,12 @@ reportsRouter.get(
          COALESCE(SUM(o.total_freight) FILTER (WHERE o.status::text LIKE 'rto%'),0)::float AS rto_loss,
          COALESCE(SUM(wd.disputed_amount) FILTER (WHERE wd.status NOT IN ('rejected')),0)::float AS disputed_amt,
          COALESCE(SUM(wd.approved_refund_amount) FILTER (WHERE wd.status='refund_processed'),0)::float AS refunded_amt,
-         ROUND(
+         COALESCE(ROUND(
            100.0 * COUNT(o.id) FILTER (WHERE o.status='delivered') / NULLIF(COUNT(o.id),0), 2
-         )::float AS delivery_rate,
-         ROUND(
+         ), 0)::float AS delivery_rate,
+         COALESCE(ROUND(
            100.0 * COUNT(o.id) FILTER (WHERE o.status::text LIKE 'rto%') / NULLIF(COUNT(o.id),0), 2
-         )::float AS rto_rate
+         ), 0)::float AS rto_rate
        FROM sellers s
        JOIN orders o ON o.seller_id=s.id AND o.status != 'cancelled' ${where}
        LEFT JOIN weight_disputes wd ON wd.order_id=o.id
@@ -233,10 +233,10 @@ reportsRouter.get(
          COUNT(*) FILTER (WHERE o.status='delivered')::int AS delivered,
          COUNT(*) FILTER (WHERE o.status='failed')::int AS ndr,
          COUNT(*) FILTER (WHERE o.status::text LIKE 'rto%')::int AS rto,
-         ROUND(100.0*COUNT(*) FILTER (WHERE o.status='delivered')/NULLIF(COUNT(*),0),2)::float AS delivery_rate,
-         ROUND(AVG(EXTRACT(EPOCH FROM (
+         COALESCE(ROUND(100.0*COUNT(*) FILTER (WHERE o.status='delivered')/NULLIF(COUNT(*),0),2), 0)::float AS delivery_rate,
+         COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (
            te_del.event_timestamp - o.created_at
-         ))/86400),2)::float AS avg_transit_days
+         ))/86400),2), 0)::float AS avg_transit_days
        FROM couriers c
        LEFT JOIN orders o ON o.courier_id=c.id
        LEFT JOIN LATERAL (
@@ -311,7 +311,7 @@ reportsRouter.get(
         `SELECT c.name AS courier_name, c.code,
                 COUNT(o.id)::int AS orders,
                 COUNT(*) FILTER (WHERE o.status='delivered')::int AS delivered,
-                ROUND(100.0*COUNT(*) FILTER (WHERE o.status='delivered')/NULLIF(COUNT(*),0),2)::float AS delivery_rate
+                COALESCE(ROUND(100.0*COUNT(*) FILTER (WHERE o.status='delivered')/NULLIF(COUNT(*),0),2), 0)::float AS delivery_rate
          FROM orders o JOIN couriers c ON c.id=o.courier_id
          WHERE o.seller_id=$1 AND o.created_at >= NOW() - INTERVAL '${days} days'
          GROUP BY c.id,c.name,c.code ORDER BY orders DESC`,

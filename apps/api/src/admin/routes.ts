@@ -39,7 +39,7 @@ adminRouter.get(
   '/merchants',
   ah(async (req, res) => {
     const rows = await query(
-      `SELECT s.id, s.business_name, s.gstin, u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
+      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle, s.credit_limit, u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
               w.balance as wallet_balance,
               (SELECT COUNT(*) FROM orders o WHERE o.seller_id = s.id) as order_count,
               (SELECT COALESCE(SUM(declared_value), 0) FROM orders o WHERE o.seller_id = s.id AND o.status != 'cancelled') as gmv,

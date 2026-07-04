@@ -70,12 +70,6 @@ async function main() {
   );
   const sellerId = r.rows[0].id;
 
-  await client.query(
-    `INSERT INTO warehouses (seller_id,name,contact_name,contact_phone,address_line1,city,state,pincode,is_default)
-     SELECT $1,'Surat Warehouse','Ramesh Patel','9876500000','Plot 14, GIDC, Sachin','Surat','Gujarat','394230',true
-     WHERE NOT EXISTS (SELECT 1 FROM warehouses WHERE seller_id=$1)`,
-    [sellerId],
-  );
 
   await client.query(
     `INSERT INTO wallets (seller_id, balance) VALUES ($1, 5000)

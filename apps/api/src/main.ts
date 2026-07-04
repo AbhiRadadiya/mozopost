@@ -25,6 +25,7 @@ import { adminTicketsRouter, ticketsRouter } from './tickets/routes';
 import { adminCodRouter, codRouter } from './cod/routes';
 import { settingsRouter } from './settings/routes';
 import { uploadRouter } from './upload/routes';
+import { warehousesRouter } from './warehouses/routes';
 import { pool } from './db/pool';
 import path from 'path';
 
@@ -80,6 +81,7 @@ app.use('/api/v1/stores',                  storeIntegrationsRouter);
 app.use('/api/v1/tickets',                 ticketsRouter);
 app.use('/api/v1/cod',                     codRouter);
 app.use('/api/v1/settings',                settingsRouter);
+app.use('/api/v1/warehouses',              warehousesRouter);
 app.use('/api/v1/upload',                  uploadRouter);
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
