@@ -248,7 +248,6 @@ function AuthContent() {
                     type="email"
                     value={isLogin ? loginForm.email : regForm.email}
                     onChange={(e) => isLogin ? setLoginForm({ ...loginForm, email: e.target.value }) : setRegForm({ ...regForm, email: e.target.value })}
-                    placeholder="you@store.com"
                     className="w-full mt-[7px] px-[15px] py-[13px] rounded-[11px] border-[1.5px] border-black/10 text-[15px] outline-none bg-white focus:border-[#546B41] transition-colors"
                   />
                 </label>
@@ -263,7 +262,6 @@ function AuthContent() {
                     type="password"
                     value={isLogin ? loginForm.password : regForm.password}
                     onChange={(e) => isLogin ? setLoginForm({ ...loginForm, password: e.target.value }) : setRegForm({ ...regForm, password: e.target.value })}
-                    placeholder="••••••••"
                     className="w-full mt-[7px] px-[15px] py-[13px] rounded-[11px] border-[1.5px] border-black/10 text-[15px] outline-none bg-white focus:border-[#546B41] transition-colors"
                   />
                 </label>
@@ -331,11 +329,11 @@ function AuthContent() {
               </p>
 
               {/* Optional Demo Credentials Notice for Development */}
-              {isLogin && (
+              {/* {isLogin && (
                 <div className="mt-[24px] text-center text-[11px] text-gray-400">
                   Demo: seller@demo.com / Demo@1234
                 </div>
-              )}
+              )} */}
             </div>
 
         </div>

@@ -62,12 +62,6 @@ This starts both servers concurrently:
 
 Open http://localhost:3000 and log in with one of the seeded demo accounts:
 
-| Role | Email | Password |
-|---|---|---|
-| Seller | `seller@demo.com` | `Demo@1234` |
-| Master Admin | `admin@demo.com` | `Demo@1234` |
-| Super Admin | `superadmin@demo.com` | `Demo@1234` |
-
 You can immediately create an order, watch the live fraud score, book a
 shipment (gets a real-looking mock AWB), and track it — all without any
 courier or payment API keys.
