@@ -5,6 +5,7 @@ import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middle
 import { calculateRate, autoAllocateCourier } from './rating';
 import { runFraudCheck } from '../fraud/engine';
 import { getAdapter } from '../couriers/adapter';
+import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -15,26 +16,41 @@ function sellerIdOf(req: AuthedRequest): string {
 }
 
 const createOrderSchema = z.object({
-  sellerOrderId: z.string().optional(),
-  paymentMode: z.enum(['prepaid', 'cod']),
-  codAmount: z.number().min(0).default(0),
-  consigneeName: z.string().min(1),
-  consigneePhone: z.string().min(10).max(15),
-  consigneeEmail: z.string().email().optional().or(z.literal('')),
-  consigneeAddress1: z.string().min(1),
-  consigneeAddress2: z.string().optional(),
-  consigneeCity: z.string().min(1),
-  consigneeState: z.string().min(1),
-  consigneePincode: z.string().length(6),
-  warehouseId: z.string().uuid().optional(),
-  deadWeightKg: z.number().positive(),
-  lengthCm: z.number().positive().optional(),
-  widthCm: z.number().positive().optional(),
-  heightCm: z.number().positive().optional(),
-  declaredValue: z.number().min(0).default(0),
-  numPieces: z.number().min(1).default(1),
-  itemDescription: z.string().optional(),
-  courierId: z.string().uuid().optional(), // omit for auto-allocation
+  order_reference: z.string().optional(),
+  order_date: z.string().optional(),
+  payment_mode: z.enum(['PREPAID', 'COD', 'prepaid', 'cod'], { required_error: "Payment Mode is required" }).transform(v => v.toLowerCase() as 'prepaid' | 'cod'),
+  cod_amount: z.number().min(0).default(0),
+  declared_value: z.number().min(0).default(0),
+  customer: z.object({
+    name: z.string().min(2, "Consignee Name must be at least 2 characters"),
+    email: z.string().email("Invalid email format").optional().or(z.literal('')),
+    phone: z.string().regex(/^[6-9]\d{9}$/, "Invalid Indian Mobile Number"),
+  }),
+  shipping_address: z.object({
+    address_line_1: z.string().min(5, "Address must be at least 5 characters long"),
+    address_line_2: z.string().optional(),
+    landmark: z.string().optional(),
+    city: z.string().min(2, "City is required"),
+    state: z.string().min(2, "State is required"),
+    country: z.string().optional(),
+    postal_code: z.string().regex(/^\d{6}$/, "Pincode must be exactly 6 digits"),
+  }),
+  billing_address: z.any().optional(),
+  package: z.object({
+    weight: z.number({ required_error: "Weight is required" }).positive("Weight must be greater than 0"),
+    length: z.number().positive("Length must be positive").optional(),
+    width: z.number().positive("Width must be positive").optional(),
+    height: z.number().positive("Height must be positive").optional(),
+    unit: z.string().optional(),
+  }),
+  items: z.array(z.any()).optional(),
+  shipping: z.object({
+    courier_id: z.string().uuid().nullable().optional(),
+    service_type: z.string().optional(),
+  }).optional(),
+  notes: z.string().optional(),
+  metadata: z.any().optional(),
+  warehouse_id: z.string().uuid("Invalid Warehouse selection").optional(),
 });
 
 ordersRouter.post(
@@ -63,35 +79,45 @@ ordersRouter.post(
     const sellerId = sellerIdOf(req);
     const dto = createOrderSchema.parse(req.body);
 
-    const volWeight = dto.lengthCm && dto.widthCm && dto.heightCm
-      ? (dto.lengthCm * dto.widthCm * dto.heightCm) / 5000
+    const lengthCm = dto.package.length;
+    const widthCm = dto.package.width;
+    const heightCm = dto.package.height;
+    const deadWeightKg = dto.package.weight;
+
+    const volWeight = lengthCm && widthCm && heightCm
+      ? (lengthCm * widthCm * heightCm) / 5000
       : 0;
-    const billedWeight = Math.max(dto.deadWeightKg, volWeight);
+    const billedWeight = Math.max(deadWeightKg, volWeight);
 
     // Fraud check (stored on the order, not blocking — seller decides)
     const fraud = await runFraudCheck({
       sellerId,
-      mobile: dto.consigneePhone,
-      address: dto.consigneeAddress1 + ' ' + (dto.consigneeAddress2 || ''),
-      city: dto.consigneeCity,
-      state: dto.consigneeState,
-      pincode: dto.consigneePincode,
-      paymentMode: dto.paymentMode,
-      codAmount: dto.codAmount,
+      mobile: dto.customer.phone,
+      address: dto.shipping_address.address_line_1 + ' ' + (dto.shipping_address.address_line_2 || ''),
+      city: dto.shipping_address.city,
+      state: dto.shipping_address.state,
+      pincode: dto.shipping_address.postal_code,
+      paymentMode: dto.payment_mode,
+      codAmount: dto.cod_amount,
     });
 
+    // Fetch warehouse details to get origin pincode
+    const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(`SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [dto.warehouse_id || null]);
+    const originPincode = warehouseRes?.pincode || '110001';
+
     // Resolve courier (manual or auto)
+    const reqCourierId = dto.shipping?.courier_id;
     let rate;
-    if (dto.courierId) {
+    if (reqCourierId) {
       rate = await calculateRate({
-        courierId: dto.courierId,
+        courierId: reqCourierId,
         sellerId,
         weightKg: billedWeight,
-        paymentMode: dto.paymentMode,
-        codAmount: dto.codAmount,
+        paymentMode: dto.payment_mode,
+        codAmount: dto.cod_amount,
       });
     } else {
-      rate = await autoAllocateCourier(sellerId, dto.consigneePincode, billedWeight, dto.paymentMode, dto.codAmount);
+      rate = await autoAllocateCourier(sellerId, originPincode, dto.shipping_address.postal_code, billedWeight, dto.payment_mode, dto.cod_amount);
     }
     if (!rate) throw new ApiError(422, 'No courier available for this route/weight combination');
 
@@ -153,12 +179,12 @@ ordersRouter.post(
           $29,$30
         ) RETURNING *`,
         [
-          sellerId, dto.sellerOrderId || null, dto.paymentMode,
-          dto.consigneeName, dto.consigneePhone, dto.consigneeEmail || null,
-          dto.consigneeAddress1, dto.consigneeAddress2 || null, dto.consigneeCity, dto.consigneeState, dto.consigneePincode,
-          dto.warehouseId || null, dto.deadWeightKg, dto.lengthCm || null, dto.widthCm || null, dto.heightCm || null, volWeight, billedWeight,
-          dto.declaredValue, dto.numPieces, dto.itemDescription || null,
-          rate.courierId, !dto.courierId, rate.baseFreight, rate.codCharge, rate.marginApplied, rate.totalFreight, dto.codAmount,
+          sellerId, dto.order_reference || null, dto.payment_mode,
+          dto.customer.name, dto.customer.phone, dto.customer.email || null,
+          dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
+          dto.warehouse_id || null, deadWeightKg, lengthCm || null, widthCm || null, heightCm || null, volWeight, billedWeight,
+          dto.declared_value, dto.items ? dto.items.length || 1 : 1, dto.notes || null,
+          rate.courierId, !reqCourierId, rate.baseFreight, rate.codCharge, rate.marginApplied, rate.totalFreight, dto.cod_amount,
           fraud.score, JSON.stringify(fraud.flags),
         ],
       );
@@ -208,20 +234,33 @@ ordersRouter.post(
 
     // Book AWB with courier (mock or live depending on configured keys)
     const adapter = getAdapter(rate.courierCode);
+
     const booking = await adapter.book({
       orderId: order.id,
       mozopostOrderId: order.mozopost_order_id,
-      consigneeName: dto.consigneeName,
-      consigneePhone: dto.consigneePhone,
-      consigneeAddress: dto.consigneeAddress1,
-      consigneeCity: dto.consigneeCity,
-      consigneeState: dto.consigneeState,
-      consigneePincode: dto.consigneePincode,
-      originPincode: '',
-      weightKg: billedWeight,
-      paymentMode: dto.paymentMode,
-      codAmount: dto.codAmount,
-      declaredValue: dto.declaredValue,
+      customer: {
+        name: dto.customer.name,
+        phone: dto.customer.phone,
+        email: dto.customer.email,
+      },
+      shipping_address: {
+        address_line_1: dto.shipping_address.address_line_1,
+        address_line_2: dto.shipping_address.address_line_2,
+        city: dto.shipping_address.city,
+        state: dto.shipping_address.state,
+        postal_code: dto.shipping_address.postal_code,
+      },
+      originPincode: originPincode,
+      warehouseId: warehouseRes?.id,
+      originName: warehouseRes?.name,
+      originPhone: warehouseRes?.contact_phone,
+      originAddress: warehouseRes?.address_line1,
+      package: {
+        weight: billedWeight,
+      },
+      payment_mode: dto.payment_mode,
+      cod_amount: dto.cod_amount,
+      declared_value: dto.declared_value,
     });
 
     if (booking.success) {
@@ -231,6 +270,10 @@ ordersRouter.post(
          VALUES ($1,'booked','Origin Hub','Shipment booked with courier',$2)`,
         [order.id, booking.mock ? 'mock' : 'live'],
       );
+
+      // Non-blocking: push fulfillment back to Shopify if this order came from Shopify
+      pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
+        .catch(err => console.error('[orders] Shopify fulfillment push failed:', err));
     }
 
     res.status(201).json({
@@ -239,6 +282,132 @@ ordersRouter.post(
       courierMock: booking.mock,
     });
   }),
+);
+
+ordersRouter.post(
+  '/bulk-book',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const { orderIds } = z.object({ orderIds: z.array(z.string().uuid()) }).parse(req.body);
+
+    const results = [];
+    
+    // Process sequentially to easily handle wallet state and external API limits
+    for (const orderId of orderIds) {
+      try {
+        const order = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [orderId, sellerId]);
+        if (!order) {
+          results.push({ orderId, success: false, message: 'Order not found' });
+          continue;
+        }
+        if (order.status !== 'unprocessed') {
+          results.push({ orderId, success: false, message: `Order is already ${order.status}` });
+          continue;
+        }
+
+        const volWeight = order.length_cm && order.width_cm && order.height_cm
+          ? (order.length_cm * order.width_cm * order.height_cm) / 5000 : 0;
+        const billedWeight = Math.max(parseFloat(order.dead_weight_kg || '0'), volWeight);
+
+        const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(
+          `SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [order.warehouse_id || null]
+        );
+        const originPincode = warehouseRes?.pincode || '110001';
+
+        const rate = await autoAllocateCourier(sellerId, originPincode, order.consignee_pincode, billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'));
+        if (!rate) {
+          results.push({ orderId, success: false, message: 'No serviceable courier available by priority' });
+          continue;
+        }
+
+        // Check wallet
+        const wallet = await queryOne<{ id: string; balance: string; credit_outstanding: string }>(
+          `SELECT id, balance, COALESCE(credit_outstanding,0) AS credit_outstanding FROM wallets WHERE seller_id = $1`,
+          [sellerId],
+        );
+        if (!wallet) throw new ApiError(500, 'Wallet not found');
+
+        const balance = parseFloat(wallet.balance);
+        if (balance < rate.totalFreight) {
+          results.push({ orderId, success: false, message: 'Insufficient wallet balance' });
+          continue; // Simplification: assuming prepaid wallet for bulk to prevent complex credit loops
+        }
+
+        // Deduct wallet and assign courier
+        await withTransaction(async (client) => {
+          const balAfter = balance - rate.totalFreight;
+          await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
+          await client.query(
+            `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
+             VALUES ($1,'debit',$2,$3,$4,$5,$6)`,
+            [wallet.id, rate.totalFreight, balance, balAfter, order.id, `Freight for bulk order ${order.mozopost_order_id}`],
+          );
+          await client.query(`UPDATE orders SET courier_id = $1, status = 'booked' WHERE id = $2`, [rate.courierId, order.id]);
+        });
+
+        // Book AWB
+        const adapter = getAdapter(rate.courierCode);
+
+        const booking = await adapter.book({
+          orderId: order.id,
+          mozopostOrderId: order.mozopost_order_id,
+          customer: {
+            name: order.consignee_name,
+            phone: order.consignee_phone,
+            email: order.consignee_email,
+          },
+          shipping_address: {
+            address_line_1: order.consignee_address1,
+            address_line_2: order.consignee_address2,
+            city: order.consignee_city,
+            state: order.consignee_state,
+            postal_code: order.consignee_pincode,
+          },
+          originPincode: originPincode,
+          warehouseId: warehouseRes?.id,
+          originName: warehouseRes?.name,
+          originPhone: warehouseRes?.contact_phone,
+          originAddress: warehouseRes?.address_line1,
+          package: {
+            weight: billedWeight,
+          },
+          payment_mode: order.payment_mode,
+          cod_amount: parseFloat(order.cod_amount || '0'),
+          declared_value: parseFloat(order.declared_value || '0'),
+        });
+
+        if (!booking.success) {
+          // Revert if booking failed (refund)
+          await withTransaction(async (client) => {
+            await client.query(`UPDATE orders SET status = 'unprocessed', courier_id = NULL WHERE id = $1`, [order.id]);
+            const w2 = await client.query(`SELECT balance FROM wallets WHERE id = $1`, [wallet.id]);
+            const currBal = parseFloat(w2.rows[0].balance);
+            const refBalAfter = currBal + rate.totalFreight;
+            await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [refBalAfter, wallet.id]);
+            await client.query(
+              `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
+               VALUES ($1,'credit',$2,$3,$4,$5,$6)`,
+              [wallet.id, rate.totalFreight, currBal, refBalAfter, order.id, `Refund: Bulk booking failed for ${order.mozopost_order_id}`],
+            );
+          });
+          results.push({ orderId, success: false, message: booking.error || 'Courier API rejected booking' });
+        } else {
+          await query(`UPDATE orders SET status = 'booked', awb_number = $1 WHERE id = $2`, [booking.awbNumber, order.id]);
+
+          // Non-blocking: push fulfillment back to Shopify if this order came from Shopify
+          pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
+            .catch(err => console.error('[bulk-book] Shopify fulfillment push failed:', err));
+
+          results.push({ orderId, success: true, message: `AWB: ${booking.awbNumber}` });
+        }
+      } catch (err: any) {
+        results.push({ orderId, success: false, message: err.message || 'Internal error processing order' });
+      }
+    }
+    
+    res.json({ results });
+  })
 );
 
 ordersRouter.get(
@@ -253,7 +422,19 @@ ordersRouter.get(
     const filters: string[] = ['o.seller_id = $1'];
     const params: any[] = [sellerId];
 
-    if (req.query.status) { params.push(req.query.status); filters.push(`o.status = $${params.length}`); }
+    if (req.query.status) {
+      const statuses = (req.query.status as string).split(',');
+      if (statuses.length === 1) {
+        params.push(statuses[0]);
+        filters.push(`o.status = $${params.length}`);
+      } else {
+        const placeholders = statuses.map(s => {
+          params.push(s);
+          return `$${params.length}`;
+        });
+        filters.push(`o.status IN (${placeholders.join(', ')})`);
+      }
+    }
     if (req.query.paymentMode) { params.push(req.query.paymentMode); filters.push(`o.payment_mode = $${params.length}`); }
     if (req.query.search) {
       params.push(`%${req.query.search}%`);

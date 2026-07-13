@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api, apiErrorMessage } from '@/lib/api';
+import { Snackbar, Alert, Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from '@mui/material';
 import { Field, Input } from '@/components/ui';
 import { Modal } from '@/components/ui/Modal';
 import { BulkUploadModal } from './BulkUploadModal';
@@ -23,30 +24,32 @@ interface FraudResult {
    Constants
    ───────────────────────────────────────────────────────── */
 const STATUS_TABS = [
-  { key: 'new',              label: 'New',              dot: '#4F46E5' },
-  { key: 'ready_to_ship',    label: 'Ready to Ship',    dot: '#6366F1' },
-  { key: 'in_transit',       label: 'In Transit',       dot: '#3B82F6' },
-  { key: 'out_for_delivery', label: 'Out for Delivery', dot: '#8B5CF6' },
-  { key: 'delivered',        label: 'Delivered',        dot: '#10B981' },
-  { key: 'unprocessed',      label: 'Needs Attention',  dot: '#F59E0B' },
-  { key: 'rto_initiated',    label: 'RTO',              dot: '#EF4444' },
-  { key: 'cancelled',        label: 'Cancelled',        dot: '#94A3B8' },
+  { key: 'unprocessed',      label: 'New (Unprocessed)', dot: '#F59E0B' },
+  { key: 'booked',           label: 'Ready to Ship',     dot: '#6366F1' },
+  { key: 'in_transit',       label: 'In Transit',        dot: '#3B82F6' },
+  { key: 'out_for_delivery', label: 'Out for Delivery',  dot: '#8B5CF6' },
+  { key: 'delivered',        label: 'Delivered',         dot: '#10B981' },
+  { key: 'rto',              label: 'RTO',               dot: '#EF4444' },
+  { key: 'cancelled',        label: 'Cancelled',         dot: '#94A3B8' },
 ];
 
 /* Tabs where shipment hasn't happened yet → hide AWB/Courier/Status/Freight, show Ship btn */
-const PRE_SHIP_TABS = new Set(['new', 'unprocessed']);
-const PRE_SHIP_STATUSES = new Set(['unprocessed', 'booked']);
+const PRE_SHIP_TABS = new Set(['unprocessed']);
+const PRE_SHIP_STATUSES = new Set(['unprocessed', 'failed']);
 
 const STATUS_BADGE: Record<string, { classes: string; label: string }> = {
   delivered:        { classes: 'bg-[#D1FAE5] text-[#065F46]',  label: 'Delivered' },
   in_transit:       { classes: 'bg-[#DBEAFE] text-[#1E40AF]',  label: 'In Transit' },
   out_for_delivery: { classes: 'bg-[#E0E7FF] text-[#3730A3]',  label: 'Out for Delivery' },
   booked:           { classes: 'bg-[#EEF2FF] text-[#4338CA]',  label: 'Booked' },
-  unprocessed:      { classes: 'bg-[#FEF3C7] text-[#92400E]',  label: 'Needs Attention' },
+  picked:           { classes: 'bg-[#E0F2FE] text-[#0369A1]',  label: 'Picked Up' },
+  unprocessed:      { classes: 'bg-[#FEF3C7] text-[#92400E]',  label: 'New (Unprocessed)' },
   rto_initiated:    { classes: 'bg-[#FEE2E2] text-[#991B1B]',  label: 'RTO Initiated' },
   rto_in_transit:   { classes: 'bg-[#FEE2E2] text-[#991B1B]',  label: 'RTO In Transit' },
-  failed:           { classes: 'bg-[#FEF3C7] text-[#92400E]',  label: 'Failed' },
+  rto_delivered:    { classes: 'bg-[#FEE2E2] text-[#991B1B]',  label: 'RTO Delivered' },
+  failed:           { classes: 'bg-[#FEF2F2] text-[#991B1B]',  label: 'Failed' },
   cancelled:        { classes: 'bg-[#F1F5F9] text-[#64748B]',  label: 'Cancelled' },
+  lost:             { classes: 'bg-[#F1F5F9] text-[#475569]',  label: 'Lost' },
 };
 
 const PAYMENT_BADGE: Record<string, string> = {
@@ -62,11 +65,15 @@ const FRAUD_BAND: Record<string, { ring: string; text: string; label: string }> 
 };
 
 const emptyForm = {
-  consigneeName: '', consigneePhone: '', consigneeAddress1: '',
-  consigneeCity: '', consigneeState: '', consigneePincode: '',
-  paymentMode: 'prepaid' as 'prepaid' | 'cod',
-  codAmount: 0, deadWeightKg: '', lengthCm: '', widthCm: '',
-  heightCm: '', declaredValue: '', courierId: '',
+  order_reference: '',
+  payment_mode: 'PREPAID' as 'PREPAID' | 'COD',
+  cod_amount: 0,
+  declared_value: 0,
+  customer: { name: '', email: '', phone: '' },
+  shipping_address: { address_line_1: '', address_line_2: '', city: '', state: '', postal_code: '' },
+  package: { weight: '', length: '', width: '', height: '' },
+  shipping: { courier_id: '' },
+  warehouse_id: '',
 };
 
 /* ─────────────────────────────────────────────────────────
@@ -108,9 +115,6 @@ function ShipModal({
 }: {
   open: boolean; orderIds: string[]; onClose: () => void; onSuccess: () => void; couriers: Courier[];
 }) {
-  const today = new Date().toISOString().split('T')[0];
-  const [pickupDate, setPickupDate] = useState(today);
-  const [courierId, setCourierId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -118,13 +122,21 @@ function ShipModal({
   async function handleShip() {
     setError(''); setSubmitting(true);
     try {
-      await api.post('/pickups', {
-        pickupDate,
-        expectedPackageCount: orderIds.length,
-        courierId: courierId || undefined,
-      });
-      setSuccess(`Pickup scheduled for ${orderIds.length} order${orderIds.length > 1 ? 's' : ''}!`);
-      setTimeout(() => { onSuccess(); onClose(); setSuccess(''); }, 1800);
+      const { data } = await api.post('/orders/bulk-book', { orderIds });
+      
+      const successful = data.results.filter((r: any) => r.success).length;
+      const failed = data.results.length - successful;
+      
+      if (failed > 0) {
+        const failedMessages = data.results
+          .filter((r: any) => !r.success)
+          .map((r: any) => r.message)
+          .join(' | ');
+        setError(`${successful} shipped, ${failed} failed: ${failedMessages}`);
+      } else {
+        setSuccess(`Successfully shipped ${successful} order(s)!`);
+        setTimeout(() => { onSuccess(); onClose(); setSuccess(''); }, 1800);
+      }
     } catch (err) { setError(apiErrorMessage(err)); }
     finally { setSubmitting(false); }
   }
@@ -133,16 +145,16 @@ function ShipModal({
 
   return (
       <Modal
-        title="Schedule Pickup"
+        title="Confirm Bulk Shipment"
         isOpen={open}
         onClose={onClose}
         width="450px"
         customHeader={
           <div className="flex items-center justify-between px-6 py-4 border-b border-[#EADFC8]">
             <div>
-              <h2 className="text-base font-bold text-[#2F3A22]">Schedule Pickup</h2>
+              <h2 className="text-base font-bold text-[#2F3A22]">Confirm Shipment</h2>
               <p className="text-xs text-[#8A9270] mt-0.5">
-                {orderIds.length} order{orderIds.length > 1 ? 's' : ''} will be included
+                {orderIds.length} order{orderIds.length > 1 ? 's' : ''} selected
               </p>
             </div>
             <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8A9270] hover:bg-[#FFF8EC] hover:text-[#546B41] transition-colors">
@@ -152,48 +164,21 @@ function ShipModal({
         }
         bodyClassName="p-0"
       >
-        {/* Body */}
-        <div className="p-6 space-y-4">
-          {/* Package summary */}
-          <div className="flex items-center gap-3 p-4 rounded-xl bg-[#FFF8EC] border border-[#E2D4B8]">
-            <div className="w-10 h-10 rounded-xl bg-[#EDF0E4] border border-[#CBD7B5] flex items-center justify-center text-[#546B41] shrink-0">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-                <path d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z" />
-              </svg>
-            </div>
-            <div>
-              <div className="text-sm font-bold text-[#2F3A22]">{orderIds.length} Package{orderIds.length > 1 ? 's' : ''}</div>
-              <div className="text-xs text-[#6B7556]">Ready for pickup scheduling</div>
-            </div>
-          </div>
-
-          {/* Pickup date and Courier */}
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#6B7556] mb-1.5">Pickup Date</label>
-              <input
-                type="date"
-                value={pickupDate}
-                min={today}
-                onChange={e => setPickupDate(e.target.value)}
-                className="w-full border border-[#E2D4B8] rounded-lg px-3 py-2.5 text-sm text-[#2F3A22] bg-white outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/10"
-              />
-            </div>
-            <ProSelect label="Courier Partner" value={courierId} onChange={e => setCourierId(e.target.value)}>
-              <option value="">Auto-allocate (cheapest)</option>
-              {couriers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </ProSelect>
-          </div>
+        <div className="p-6">
+          <p className="text-[14px] text-[#4A553C] mb-6">
+            Do you really want to ship <strong>{orderIds.length}</strong> order{orderIds.length > 1 ? 's' : ''}? 
+            Courier allocation will be automatically determined based on your priority settings. Pickup date and time will be handled by the respective courier partners.
+          </p>
 
           {error && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#991B1B]">
-              <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+            <div className="flex items-start gap-3 p-4 mb-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B]">
+              <svg className="shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
               {error}
             </div>
           )}
           {success && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-xs font-medium text-[#065F46]">
-              <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
+            <div className="flex items-center gap-3 p-4 mb-4 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-sm font-medium text-[#065F46]">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
               {success}
             </div>
           )}
@@ -211,10 +196,8 @@ function ShipModal({
           >
             {submitting ? (
               <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
-            ) : (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 13l4 4L19 7" /></svg>
-            )}
-            Schedule Pickup
+            ) : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 13l4 4L19 7" /></svg>}
+            {submitting ? 'Confirming...' : 'Confirm'}
           </button>
         </div>
       </Modal>
@@ -231,53 +214,75 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
   const [fraud, setFraud] = useState<FraudResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  
+  // Setup MUI Toast State
+  const [toast, setToast] = useState<{ open: boolean, message: string, severity: 'success' | 'error' | 'info' | 'warning' }>({
+    open: false,
+    message: '',
+    severity: 'info'
+  });
+
+  const handleToastClose = () => {
+    setToast(prev => ({ ...prev, open: false }));
+  };
 
   function set(k: keyof typeof form, v: any) { setForm(p => ({ ...p, [k]: v })); }
+  function setCustomer(k: string, v: any) { setForm(p => ({ ...p, customer: { ...p.customer, [k]: v } })); }
+  function setShippingAddress(k: string, v: any) { setForm(p => ({ ...p, shipping_address: { ...p.shipping_address, [k]: v } })); }
+  function setPackage(k: string, v: any) { setForm(p => ({ ...p, package: { ...p.package, [k]: v } })); }
+  function setShippingInfo(k: string, v: any) { setForm(p => ({ ...p, shipping: { ...p.shipping, [k]: v } })); }
 
   useEffect(() => {
-    if (!form.consigneePhone || form.consigneePhone.length < 10) { setFraud(null); return; }
+    if (!form.customer.phone || form.customer.phone.length < 10) { setFraud(null); return; }
     const t = setTimeout(async () => {
       setChecking(true);
       try {
         const { data } = await api.post('/orders/fraud-check', {
-          mobile: form.consigneePhone, address: form.consigneeAddress1,
-          city: form.consigneeCity, state: form.consigneeState,
-          pincode: form.consigneePincode, paymentMode: form.paymentMode, codAmount: form.codAmount,
+          mobile: form.customer.phone, address: form.shipping_address.address_line_1,
+          city: form.shipping_address.city, state: form.shipping_address.state,
+          pincode: form.shipping_address.postal_code, paymentMode: form.payment_mode.toLowerCase(), codAmount: form.cod_amount,
         });
         setFraud(data);
       } catch { /* advisory */ }
       finally { setChecking(false); }
     }, 600);
     return () => clearTimeout(t);
-  }, [form.consigneePhone, form.consigneeAddress1, form.consigneeCity, form.consigneeState, form.consigneePincode, form.paymentMode, form.codAmount]);
+  }, [form.customer.phone, form.shipping_address.address_line_1, form.shipping_address.city, form.shipping_address.state, form.shipping_address.postal_code, form.payment_mode, form.cod_amount]);
 
   function calcVolWeight() {
-    const l = parseFloat(form.lengthCm)||0, w = parseFloat(form.widthCm)||0, h = parseFloat(form.heightCm)||0;
+    const l = parseFloat(form.package.length)||0, w = parseFloat(form.package.width)||0, h = parseFloat(form.package.height)||0;
     return l && w && h ? (l * w * h) / 5000 : 0;
   }
 
   async function handleSubmit() {
-    setError(''); setSuccess(''); setSubmitting(true);
+    setSubmitting(true);
     try {
       const { data } = await api.post('/orders', {
-        consigneeName: form.consigneeName, consigneePhone: form.consigneePhone,
-        consigneeAddress1: form.consigneeAddress1, consigneeCity: form.consigneeCity,
-        consigneeState: form.consigneeState, consigneePincode: form.consigneePincode,
-        paymentMode: form.paymentMode,
-        codAmount: form.paymentMode === 'cod' ? Number(form.codAmount) : 0,
-        deadWeightKg: Number(form.deadWeightKg),
-        lengthCm: form.lengthCm ? Number(form.lengthCm) : undefined,
-        widthCm:  form.widthCm  ? Number(form.widthCm)  : undefined,
-        heightCm: form.heightCm ? Number(form.heightCm) : undefined,
-        declaredValue: form.declaredValue ? Number(form.declaredValue) : 0,
-        courierId: form.courierId || undefined,
+        ...form,
+        payment_mode: form.payment_mode,
+        cod_amount: form.payment_mode === 'COD' ? Number(form.cod_amount) : 0,
+        declared_value: Number(form.declared_value),
+        package: {
+          weight: Number(form.package.weight),
+          length: form.package.length ? Number(form.package.length) : undefined,
+          width:  form.package.width  ? Number(form.package.width)  : undefined,
+          height: form.package.height ? Number(form.package.height) : undefined,
+        },
+        shipping: {
+          courier_id: form.shipping.courier_id || null,
+        }
       });
-      setSuccess(`Order ${data.order.mozopost_order_id} booked! AWB: ${data.order.awb_number}`);
+      setToast({ open: true, message: `Order ${data.order.mozopost_order_id} booked! AWB: ${data.order.awb_number}`, severity: 'success' });
       setForm(emptyForm); setFraud(null);
-      setTimeout(() => { onSuccess(); onClose(); setSuccess(''); }, 2000);
-    } catch (err) { setError(apiErrorMessage(err)); }
+      setTimeout(() => { onSuccess(); onClose(); }, 1500);
+    } catch (err: any) { 
+      // Handle array of validation errors or standard string error
+      const msg = err.response?.data?.errors 
+        ? err.response.data.errors.map((e: any) => e.message || e.msg).join(', ')
+        : apiErrorMessage(err);
+      
+      setToast({ open: true, message: msg, severity: 'error' });
+    }
     finally { setSubmitting(false); }
   }
 
@@ -307,19 +312,19 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
               <h3 className="text-sm font-bold text-[#2F3A22]">Customer & Address</h3>
             </div>
             <div className="grid grid-cols-2 gap-4">
-              <ProInput label="Full Name" required placeholder="Rahul Sharma" value={form.consigneeName} onChange={e => set('consigneeName', e.target.value)} />
-              <ProInput label="Mobile Number" required placeholder="9876543210" maxLength={10} value={form.consigneePhone} onChange={e => set('consigneePhone', e.target.value.replace(/\D/g, ''))} />
+              <ProInput label="Full Name" required placeholder="Rahul Sharma" value={form.customer.name} onChange={e => setCustomer('name', e.target.value)} />
+              <ProInput label="Mobile Number" required placeholder="9876543210" maxLength={10} value={form.customer.phone} onChange={e => setCustomer('phone', e.target.value.replace(/\D/g, ''))} />
             </div>
             <div className="mt-4">
               <label className="block text-xs font-semibold text-[#6B7556] mb-1.5">Delivery Address <span className="text-[#EF4444]">*</span></label>
               <textarea rows={2} placeholder="House No, Street, Locality..."
                 className="w-full border border-[#E2D4B8] rounded-lg px-3 py-2.5 text-sm text-[#2F3A22] bg-white outline-none resize-none transition-all focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/10 placeholder:text-[#B3B596]"
-                value={form.consigneeAddress1} onChange={e => set('consigneeAddress1', e.target.value)} />
+                value={form.shipping_address.address_line_1} onChange={e => setShippingAddress('address_line_1', e.target.value)} />
             </div>
             <div className="grid grid-cols-3 gap-4 mt-4">
-              <ProInput label="City" required placeholder="Mumbai" value={form.consigneeCity} onChange={e => set('consigneeCity', e.target.value)} />
-              <ProInput label="State" required placeholder="Maharashtra" value={form.consigneeState} onChange={e => set('consigneeState', e.target.value)} />
-              <ProInput label="Pincode" required placeholder="400001" maxLength={6} value={form.consigneePincode} onChange={e => set('consigneePincode', e.target.value.replace(/\D/g, ''))} />
+              <ProInput label="City" required placeholder="Mumbai" value={form.shipping_address.city} onChange={e => setShippingAddress('city', e.target.value)} />
+              <ProInput label="State" required placeholder="Maharashtra" value={form.shipping_address.state} onChange={e => setShippingAddress('state', e.target.value)} />
+              <ProInput label="Pincode" required placeholder="400001" maxLength={6} value={form.shipping_address.postal_code} onChange={e => setShippingAddress('postal_code', e.target.value.replace(/\D/g, ''))} />
             </div>
           </div>
 
@@ -362,24 +367,24 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
             <div className="mb-4">
               <label className="block text-xs font-semibold text-[#6B7556] mb-1.5">Payment Mode</label>
               <div className="flex rounded-lg border border-[#E2D4B8] overflow-hidden w-fit p-1 bg-[#F9FAFC]">
-                {['prepaid','cod'].map(mode => (
-                  <button key={mode} type="button" onClick={() => set('paymentMode', mode as any)}
-                    className={`px-6 py-2 text-sm font-semibold transition-colors rounded-md ${form.paymentMode === mode ? 'bg-white shadow-sm border border-[#E2D4B8] text-[#2F3A22]' : 'bg-transparent text-[#8A9270] hover:text-[#546B41]'}`}>
-                    {mode === 'prepaid' ? 'Prepaid' : 'COD'}
+                {['PREPAID','COD'].map(mode => (
+                  <button key={mode} type="button" onClick={() => set('payment_mode', mode as any)}
+                    className={`px-6 py-2 text-sm font-semibold transition-colors rounded-md ${form.payment_mode === mode ? 'bg-white shadow-sm border border-[#E2D4B8] text-[#2F3A22]' : 'bg-transparent text-[#8A9270] hover:text-[#546B41]'}`}>
+                    {mode === 'PREPAID' ? 'Prepaid' : 'COD'}
                   </button>
                 ))}
               </div>
             </div>
-            {form.paymentMode === 'cod' && (
+            {form.payment_mode === 'COD' && (
               <div className="mb-4">
-                <ProInput label="COD Amount (₹)" required type="number" value={form.codAmount} onChange={e => set('codAmount', e.target.value)} />
+                <ProInput label="COD Amount (₹)" required type="number" value={form.cod_amount} onChange={e => set('cod_amount', e.target.value)} />
               </div>
             )}
             <div className="grid grid-cols-4 gap-3">
-              <ProInput label="Weight (kg)" required type="number" step="0.01" placeholder="0.50" value={form.deadWeightKg} onChange={e => set('deadWeightKg', e.target.value)} />
-              <ProInput label="Length (cm)" type="number" placeholder="10" value={form.lengthCm} onChange={e => set('lengthCm', e.target.value)} />
-              <ProInput label="Width (cm)" type="number" placeholder="10" value={form.widthCm} onChange={e => set('widthCm', e.target.value)} />
-              <ProInput label="Height (cm)" type="number" placeholder="10" value={form.heightCm} onChange={e => set('heightCm', e.target.value)} />
+              <ProInput label="Weight (kg)" required type="number" step="0.01" placeholder="0.50" value={form.package.weight} onChange={e => setPackage('weight', e.target.value)} />
+              <ProInput label="Length (cm)" type="number" placeholder="10" value={form.package.length} onChange={e => setPackage('length', e.target.value)} />
+              <ProInput label="Width (cm)" type="number" placeholder="10" value={form.package.width} onChange={e => setPackage('width', e.target.value)} />
+              <ProInput label="Height (cm)" type="number" placeholder="10" value={form.package.height} onChange={e => setPackage('height', e.target.value)} />
             </div>
             {calcVolWeight() > 0 && (
               <div className="mt-3 flex items-center gap-2 text-xs text-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded-lg px-3 py-2">
@@ -388,26 +393,13 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
               </div>
             )}
             <div className="grid grid-cols-2 gap-4 mt-4">
-              <ProInput label="Declared Value (₹)" type="number" placeholder="500" value={form.declaredValue} onChange={e => set('declaredValue', e.target.value)} />
-              <ProSelect label="Courier" value={form.courierId} onChange={e => set('courierId', e.target.value)}>
+              <ProInput label="Declared Value (₹)" type="number" placeholder="500" value={form.declared_value} onChange={e => set('declared_value', e.target.value)} />
+              <ProSelect label="Courier" value={form.shipping.courier_id} onChange={e => setShippingInfo('courier_id', e.target.value)}>
                 <option value="">Auto-allocate (cheapest)</option>
                 {couriers.map(c => <option key={c.id} value={c.id}>{c.name} {c.isLive ? '· LIVE' : '· mock'}</option>)}
               </ProSelect>
             </div>
           </div>
-
-          {error && (
-            <div className="flex items-center gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B]">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
-              {error}
-            </div>
-          )}
-          {success && (
-            <div className="flex items-center gap-3 p-4 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-sm font-medium text-[#065F46]">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
-              {success}
-            </div>
-          )}
         </div>
 
         {/* Footer */}
@@ -420,6 +412,18 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
           </button>
         </div>
       </div>
+
+      {/* MUI Snackbar for Validation and API Errors */}
+      <Snackbar 
+        open={toast.open} 
+        autoHideDuration={6000} 
+        onClose={handleToastClose}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+      >
+        <Alert onClose={handleToastClose} severity={toast.severity} variant="filled" sx={{ width: '100%', fontSize: '14px', alignItems: 'center' }}>
+          {toast.message}
+        </Alert>
+      </Snackbar>
     </>
   );
 }
@@ -430,7 +434,7 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
 export default function OrdersPage() {
   const [orders, setOrders]     = useState<any[]>([]);
   const [meta, setMeta]         = useState<any>(null);
-  const [status, setStatus]     = useState('new');
+  const [status, setStatus]     = useState('unprocessed');
   const [search, setSearch]     = useState('');
   const [page, setPage]         = useState(1);
   const [loading, setLoading]   = useState(true);
@@ -451,14 +455,12 @@ export default function OrdersPage() {
     setLoading(true); setError('');
     try {
       const params: any = { limit: 20, page };
-      // 'new' tab = freshly created orders (booked + unprocessed) → hide AWB/Courier/Status
-      if (status === 'new') {
-        params.status = 'booked'; // booked = AWB assigned but not yet in transit
-      } else if (status === 'ready_to_ship') {
-        params.status = 'booked';
-      } else if (status !== 'all') {
-        params.status = status;
-      }
+      
+      if (status === 'unprocessed') params.status = 'unprocessed,failed';
+      else if (status === 'in_transit') params.status = 'picked,in_transit';
+      else if (status === 'rto') params.status = 'rto_initiated,rto_in_transit,rto_delivered';
+      else if (status !== 'all') params.status = status;
+
       if (search) params.search = search;
       const { data } = await api.get('/orders', { params });
       setOrders(data.data); setMeta(data.meta);
@@ -644,118 +646,133 @@ export default function OrdersPage() {
 
         {/* ── Orders Table Container ── */}
         <div className="bg-white border border-[#EADFC8] rounded-xl overflow-hidden shadow-sm">
-          {/* Grid Table Header */}
-          <div className="grid grid-cols-[34px_1.3fr_1.1fr_2fr_1.4fr_1.4fr_1fr] gap-3.5 px-4 py-3 bg-[#F6EEDB] text-[11px] font-semibold text-[#8A9270] uppercase tracking-wider items-center border-b border-[#EADFC8]">
-            <div>
-              <input
-                type="checkbox"
-                checked={selected.length === orders.length && orders.length > 0}
-                onChange={toggleAll}
-                className="w-4 h-4 rounded border-[#E2D4B8] accent-[#546B41] cursor-pointer"
-              />
-            </div>
-            <div>Order ID</div>
-            <div>Payment</div>
-            <div>Items</div>
-            <div>Status</div>
-            <div>Customer</div>
-            <div>Created At</div>
-          </div>
+          <TableContainer>
+            <Table sx={{ minWidth: 900, '& .MuiTableCell-root': { borderBottom: '1px solid #F6EEDB' } }} aria-label="orders table">
+              <TableHead>
+                <TableRow sx={{ backgroundColor: '#F6EEDB', '& th': { borderBottom: '1px solid #EADFC8', padding: '12px 16px', color: '#8A9270', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' } }}>
+                  <TableCell padding="checkbox" sx={{ width: '40px' }}>
+                    <input
+                      type="checkbox"
+                      checked={selected.length === orders.length && orders.length > 0}
+                      onChange={toggleAll}
+                      className="w-4 h-4 rounded border-[#E2D4B8] accent-[#546B41] cursor-pointer"
+                    />
+                  </TableCell>
+                  <TableCell>Order ID</TableCell>
+                  <TableCell>Payment</TableCell>
+                  <TableCell>Items</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell>Customer</TableCell>
+                  <TableCell>Created At</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {loading ? (
+                  <TableRow>
+                    <TableCell colSpan={7} sx={{ padding: '32px', textAlign: 'center', color: '#8A9270', fontSize: '14px' }}>
+                      Loading orders...
+                    </TableCell>
+                  </TableRow>
+                ) : orders.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7} sx={{ padding: '48px', textAlign: 'center', borderBottom: 'none' }}>
+                      <div className="flex flex-col items-center justify-center">
+                        <div className="w-12 h-12 rounded-full bg-[#EDF0E4] text-[#546B41] flex items-center justify-center mb-3 font-bold text-lg">
+                          ▤
+                        </div>
+                        <p className="text-sm font-medium text-[#2F3A22] mb-1">No orders found</p>
+                        <p className="text-xs text-[#8A9270] mb-4">Get started by creating your first self-ship order.</p>
+                        <button
+                          onClick={() => setDrawerOpen(true)}
+                          className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-xs font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
+                        >
+                          + Create Order
+                        </button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  orders.map((o) => {
+                    const isSelected = selected.includes(o.id);
+                    const s = STATUS_BADGE[o.status] || { classes: 'bg-[#EDF0E4] text-[#546B41]', label: o.status };
+                    const payClass = PAYMENT_BADGE[o.payment_mode] || 'bg-[#F3ECD8] text-[#A9842E]';
 
-          {/* Grid Table Body */}
-          {loading ? (
-            <div className="p-8 text-center text-sm text-[#8A9270]">Loading orders...</div>
-          ) : orders.length === 0 ? (
-            <div className="p-12 text-center flex flex-col items-center justify-center">
-              <div className="w-12 h-12 rounded-full bg-[#EDF0E4] text-[#546B41] flex items-center justify-center mb-3 font-bold text-lg">
-                ▤
-              </div>
-              <p className="text-sm font-medium text-[#2F3A22] mb-1">No orders found</p>
-              <p className="text-xs text-[#8A9270] mb-4">Get started by creating your first self-ship order.</p>
-              <button
-                onClick={() => setDrawerOpen(true)}
-                className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-xs font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
-              >
-                + Create Order
-              </button>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#F6EEDB]">
-              {orders.map((o) => {
-                const isSelected = selected.includes(o.id);
-                const s = STATUS_BADGE[o.status] || { classes: 'bg-[#EDF0E4] text-[#546B41]', label: o.status };
-                const payClass = PAYMENT_BADGE[o.payment_mode] || 'bg-[#F3ECD8] text-[#A9842E]';
-
-                return (
-                  <div
-                    key={o.id}
-                    className={`grid grid-cols-[34px_1.3fr_1.1fr_2fr_1.4fr_1.4fr_1fr] gap-3.5 px-4 py-4 text-xs items-start transition-colors ${
-                      isSelected ? 'bg-[#FFF8EC]' : 'hover:bg-[#FFF8EC]/50'
-                    }`}
-                  >
-                    <div>
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => toggleSelect(o.id)}
-                        className="w-4 h-4 rounded border-[#E2D4B8] accent-[#546B41] cursor-pointer mt-0.5"
-                      />
-                    </div>
-                    <div>
-                      <div className="font-mono-nb font-semibold text-[#2F3A22] text-xs">#{o.mozopost_order_id}</div>
-                      <div className="text-[11px] text-[#8A9270] mt-1">Group: {o.id.slice(0, 6)}</div>
-                      <div className="inline-block mt-1.5 text-[10px] color-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded px-1.5 py-0.5 font-mono-nb">
-                        pira surat-500
-                      </div>
-                    </div>
-                    <div>
-                      <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${payClass}`}>
-                        {o.payment_mode?.toUpperCase()}
-                      </span>
-                      <div className="text-[11px] text-[#8A9270] mt-2 flex justify-between">
-                        <span>Total</span>
-                        <span className="font-mono-nb text-[#2F3A22] font-semibold">₹{parseFloat(o.total_freight || o.cod_amount || 0).toFixed(0)}</span>
-                      </div>
-                      <div className="text-[11px] text-[#8A9270] mt-0.5 flex justify-between">
-                        <span>COD</span>
-                        <span className="font-mono-nb text-[#A9842E] font-semibold">₹{parseFloat(o.cod_amount || 0).toFixed(0)}</span>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[#2F3A22] font-medium leading-relaxed truncate max-w-xs">
-                        {o.consignee_name}'s Order Shipment Items
-                      </div>
-                      <div className="text-[11px] text-[#8A9270] font-mono-nb mt-1.5">
-                        ₹{parseFloat(o.total_freight || 0).toFixed(0)} · Qty: 1 · {o.dead_weight_kg || '0.4'} kg
-                      </div>
-                    </div>
-                    <div>
-                      <span className={`inline-block text-[10px] font-semibold font-mono-nb px-2 py-0.5 rounded-full border ${s.classes}`}>
-                        {s.label}
-                      </span>
-                      <div className="text-[11px] text-[#8A9270] mt-1.5">
-                        {new Date(o.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                      <div className="text-[11px] text-[#546B41] font-mono-nb mt-0.5 font-medium">
-                        {o.courier_name || 'DELHIVERY'}
-                      </div>
-                      <div className="text-[11px] text-[#8A9270] font-mono-nb mt-0.5">
-                        {o.awb_number || 'DL5566120934'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="font-semibold text-[#2F3A22]">{o.consignee_name}</div>
-                      <div className="text-[11px] text-[#8A9270] font-mono-nb mt-0.5">{o.consignee_phone}</div>
-                      <div className="text-[11px] text-[#8A9270] mt-0.5 truncate">{o.consignee_city}, {o.consignee_state}</div>
-                    </div>
-                    <div className="text-xs text-[#6B7556] font-mono-nb">
-                      {new Date(o.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                    return (
+                      <TableRow
+                        key={o.id}
+                        hover
+                        sx={{ 
+                          backgroundColor: isSelected ? '#FFF8EC' : 'inherit',
+                          '&:hover': { backgroundColor: '#FFF8EC' },
+                          '& td': { padding: '16px', verticalAlign: 'top' }
+                        }}
+                      >
+                        <TableCell padding="checkbox">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelect(o.id)}
+                            className="w-4 h-4 rounded border-[#E2D4B8] accent-[#546B41] cursor-pointer mt-0.5"
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-mono-nb font-semibold text-[#2F3A22] text-xs">#{o.mozopost_order_id}</div>
+                          <div className="text-[11px] text-[#8A9270] mt-1">Group: {o.id.slice(0, 6)}</div>
+                          <div className="inline-block mt-1.5 text-[10px] color-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded px-1.5 py-0.5 font-mono-nb">
+                            pira surat-500
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${payClass}`}>
+                            {o.payment_mode?.toUpperCase()}
+                          </span>
+                          <div className="text-[11px] text-[#8A9270] mt-2 flex items-center gap-4">
+                            <span className="font-mono-nb text-[#A9842E] font-semibold">₹{parseFloat(o.cod_amount || 0).toFixed(0)}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="text-[#2F3A22] text-xs font-medium leading-relaxed truncate max-w-[200px]" title={`${o.consignee_name}'s Order Shipment Items`}>
+                            {o.consignee_name}'s Order Shipment Items
+                          </div>
+                          <div className="text-[11px] text-[#8A9270] font-mono-nb mt-1.5">
+                            Qty: 1 · {o.dead_weight_kg} kg
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <span className={`inline-block text-[10px] font-semibold font-mono-nb px-2 py-0.5 rounded-full border ${s.classes}`}>
+                            {s.label}
+                          </span>
+                          <div className="text-[11px] text-[#8A9270] mt-1.5">
+                            {new Date(o.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                          {!isPreShipTab && o.courier_name && (
+                            <div className="text-[11px] text-[#546B41] font-mono-nb mt-1 font-medium">
+                              {o.courier_name}
+                            </div>
+                          )}
+                          {!isPreShipTab && o.awb_number && (
+                            <div className="text-[11px] text-[#8A9270] font-mono-nb mt-0.5">
+                              {o.awb_number}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-semibold text-[#2F3A22] text-xs">{o.consignee_name}</div>
+                          <div className="text-[11px] text-[#8A9270] font-mono-nb mt-0.5">{o.consignee_phone}</div>
+                          <div className="text-[11px] text-[#8A9270] mt-0.5 truncate max-w-[120px]">{o.consignee_city}, {o.consignee_state}</div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="text-xs text-[#6B7556] font-mono-nb">
+                            {new Date(o.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
 
           {/* Pagination */}
           {meta && meta.totalPages > 1 && (

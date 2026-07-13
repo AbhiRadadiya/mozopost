@@ -266,3 +266,5 @@ export function StatCard({
     </div>
   );
 }
+
+export * from './DataTable';

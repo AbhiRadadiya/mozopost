@@ -93,14 +93,27 @@ shopifyOAuthRouter.get('/callback', ah(async (req: Request, res: Response) => {
 
   const data = await accessTokenResponse.json() as any;
   const accessToken = data.access_token;
+  const refreshToken = data.refresh_token;
+  const expiresIn = data.expires_in;
 
-  // Encrypt the access token before saving
-  const iv = crypto.randomBytes(16);
+  let expiresAt = null;
+  if (expiresIn) {
+    expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+  }
+
+  // Encrypt the tokens before saving
   const key = crypto.createHash('sha256').update(clientSecret).digest();
-  const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
-  let encrypted = cipher.update(accessToken, 'utf8', 'hex');
-  encrypted += cipher.final('hex');
-  const encryptedToken = iv.toString('hex') + ':' + encrypted;
+  
+  function encryptToken(text: string) {
+    const iv = crypto.randomBytes(16);
+    const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+    let encrypted = cipher.update(text, 'utf8', 'hex');
+    encrypted += cipher.final('hex');
+    return iv.toString('hex') + ':' + encrypted;
+  }
+
+  const encryptedToken = encryptToken(accessToken);
+  const encryptedRefreshToken = refreshToken ? encryptToken(refreshToken) : null;
 
   // 3. Store the integration in Mozopost Database
   const storeUrl = `https://${shop}`;
@@ -116,17 +129,17 @@ shopifyOAuthRouter.get('/callback', ah(async (req: Request, res: Response) => {
   if (existing) {
     await query(
       `UPDATE store_integrations 
-       SET access_token_encrypted = $1, is_active = true, updated_at = NOW() 
-       WHERE id = $2`,
-      [encryptedToken, existing.id]
+       SET access_token_encrypted = $1, refresh_token_encrypted = $2, expires_at = $3, is_active = true, updated_at = NOW() 
+       WHERE id = $4`,
+      [encryptedToken, encryptedRefreshToken, expiresAt, existing.id]
     );
     storeId = existing.id;
   } else {
     const store = await queryOne(
       `INSERT INTO store_integrations
-         (seller_id, platform, store_name, store_url, access_token_encrypted, sync_interval_min)
-       VALUES ($1, 'shopify', $2, $3, $4, 15) RETURNING id`,
-      [sellerId, shop, storeUrl, encryptedToken]
+         (seller_id, platform, store_name, store_url, access_token_encrypted, refresh_token_encrypted, expires_at, sync_interval_min)
+       VALUES ($1, 'shopify', $2, $3, $4, $5, $6, 15) RETURNING id`,
+      [sellerId, shop, storeUrl, encryptedToken, encryptedRefreshToken, expiresAt]
     );
     storeId = store.id;
   }

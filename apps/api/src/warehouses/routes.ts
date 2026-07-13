@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import { CourierFactory } from '../couriers/core/CourierFactory';
 
 export const warehousesRouter = Router();
 warehousesRouter.use(requireAuth, requireRole('seller'));
@@ -65,6 +66,25 @@ warehousesRouter.post('/', ah(async (req: AuthedRequest, res) => {
       dto.is_default || false
     ]
   );
+
+  if (row) {
+    // Fetch seller business name for courier registration
+    const seller = await queryOne<{ business_name: string }>(`SELECT business_name FROM sellers WHERE id = $1`, [sellerId]);
+    const sellerName = seller?.business_name || 'Seller Warehouse';
+
+    // Broadcast the new warehouse to all couriers in the background
+    CourierFactory.syncWarehouseToAll(row.id, {
+      name: row.name,
+      phone: row.contact_phone || '',
+      address_line1: row.address_line1,
+      city: row.city,
+      state: row.state,
+      pincode: row.pincode,
+      country: 'India'
+    }, sellerName).catch(err => {
+      console.error('[WAREHOUSE SYNC ERROR] Failed to broadcast warehouse:', err);
+    });
+  }
 
   res.json({ message: 'Warehouse created', warehouse: row });
 }));

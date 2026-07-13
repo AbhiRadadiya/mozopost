@@ -26,6 +26,7 @@ import { adminCodRouter, codRouter } from './cod/routes';
 import { settingsRouter } from './settings/routes';
 import { uploadRouter } from './upload/routes';
 import { warehousesRouter } from './warehouses/routes';
+import { shopifyAppRouter } from './shopify-app/routes';
 import { pool } from './db/pool';
 import path from 'path';
 
@@ -83,6 +84,7 @@ app.use('/api/v1/cod',                     codRouter);
 app.use('/api/v1/settings',                settingsRouter);
 app.use('/api/v1/warehouses',              warehousesRouter);
 app.use('/api/v1/upload',                  uploadRouter);
+app.use('/api/v1/shopify-app',             shopifyAppRouter);
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 // ── Shared ────────────────────────────────────────────────────

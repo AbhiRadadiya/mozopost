@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db/pool';
+import { CourierFactory } from '../couriers/core/CourierFactory';
 
 export interface RateInput {
   courierId: string;
@@ -92,35 +93,64 @@ async function getMargin(sellerId: string, courierId: string): Promise<{ type: '
 /** Picks the cheapest serviceable, enabled courier for this seller + destination. */
 export async function autoAllocateCourier(
   sellerId: string,
+  originPincode: string,
   destPincode: string,
   weightKg: number,
   paymentMode: 'prepaid' | 'cod',
   codAmount: number,
 ): Promise<RateResult | null> {
-  const enabledCouriers = await query<{ courier_id: string }>(
-    `SELECT mca.courier_id FROM merchant_courier_access mca
+  console.log(`[AUTO ALLOCATE] Start: seller=${sellerId}, origin=${originPincode}, dest=${destPincode}, weight=${weightKg}, mode=${paymentMode}`);
+  const enabledCouriers = await query<{ courier_id: string, priority: number, code: string }>(
+    `SELECT mca.courier_id, mca.priority, c.code FROM merchant_courier_access mca
      JOIN couriers c ON c.id = mca.courier_id
      WHERE mca.seller_id = $1 AND mca.is_enabled = true AND c.status = 'active'`,
     [sellerId],
   );
+  console.log(`[AUTO ALLOCATE] Enabled couriers for seller:`, enabledCouriers.length);
   if (!enabledCouriers.length) return null;
 
-  const serviceable = await query<{ courier_id: string }>(
-    `SELECT courier_id FROM courier_serviceability
-     WHERE pincode = $1 AND supports_delivery = true
-       AND courier_id = ANY($2::uuid[])
-       ${paymentMode === 'cod' ? 'AND supports_cod = true' : ''}`,
-    [destPincode, enabledCouriers.map((c) => c.courier_id)],
-  );
-  if (!serviceable.length) return null;
+  const courierPriorityMap = new Map(enabledCouriers.map((c) => [c.courier_id, c.priority || 0]));
 
-  const rates: RateResult[] = [];
-  for (const s of serviceable) {
-    const rate = await calculateRate({ courierId: s.courier_id, sellerId, weightKg, paymentMode, codAmount });
-    if (rate) rates.push(rate);
+  const serviceabilityPromises = enabledCouriers.map(async (c) => {
+    try {
+      const provider = CourierFactory.getProvider(c.code);
+      const res = await provider.checkServiceability({
+        pickup_pincode: originPincode,
+        delivery_pincode: destPincode,
+        payment_mode: paymentMode === 'cod' ? 'COD' : 'PREPAID',
+        weight: weightKg * 1000,
+      });
+      if (res.is_serviceable) {
+        return c.courier_id;
+      }
+      return null;
+    } catch (e: any) {
+      console.log(`[AUTO ALLOCATE] Provider error for ${c.code}:`, e.message || 'Unknown error');
+      return null;
+    }
+  });
+
+  const serviceableResults = await Promise.all(serviceabilityPromises);
+  const serviceableCourierIds = serviceableResults.filter(Boolean) as string[];
+
+  console.log(`[AUTO ALLOCATE] Serviceable couriers for ${destPincode} from live APIs:`, serviceableCourierIds.length);
+  if (!serviceableCourierIds.length) return null;
+
+  const rates: (RateResult & { priority: number })[] = [];
+  for (const cid of serviceableCourierIds) {
+    const rate = await calculateRate({ courierId: cid, sellerId, weightKg, paymentMode, codAmount });
+    if (rate) rates.push({ ...rate, priority: courierPriorityMap.get(cid) || 0 });
+    else console.log(`[AUTO ALLOCATE] rate calc failed for courier_id: ${cid}`);
   }
+  console.log(`[AUTO ALLOCATE] Valid rates generated:`, rates.length);
   if (!rates.length) return null;
 
-  rates.sort((a, b) => a.totalFreight - b.totalFreight);
+  rates.sort((a, b) => {
+    if (b.priority !== a.priority) {
+      return b.priority - a.priority; // Highest priority first
+    }
+    return a.totalFreight - b.totalFreight; // Cheapest first if priorities match
+  });
+  console.log(`[AUTO ALLOCATE] Picked courier_id: ${rates[0].courierId} with priority ${rates[0].priority}`);
   return rates[0];
 }

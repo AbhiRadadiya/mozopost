@@ -1,20 +1,34 @@
 import axios from 'axios';
 import { env, isCourierLive } from '../config/env';
+import { CourierFactory } from './core/CourierFactory';
+import { UnifiedOrderData } from './core/CourierProvider';
 
 export interface BookingInput {
   orderId: string;
   mozopostOrderId: string;
-  consigneeName: string;
-  consigneePhone: string;
-  consigneeAddress: string;
-  consigneeCity: string;
-  consigneeState: string;
-  consigneePincode: string;
+  customer: {
+    name: string;
+    phone: string;
+    email?: string;
+  };
+  shipping_address: {
+    address_line_1: string;
+    address_line_2?: string;
+    city: string;
+    state: string;
+    postal_code: string;
+  };
   originPincode: string;
-  weightKg: number;
-  paymentMode: 'prepaid' | 'cod';
-  codAmount: number;
-  declaredValue: number;
+  warehouseId?: string;
+  originName?: string;
+  originPhone?: string;
+  originAddress?: string;
+  package: {
+    weight: number;
+  };
+  payment_mode: 'prepaid' | 'cod';
+  cod_amount: number;
+  declared_value: number;
 }
 
 export interface BookingResult {
@@ -52,6 +66,36 @@ export class CourierAdapter {
   constructor(private code: string) {}
 
   async book(input: BookingInput): Promise<BookingResult> {
+    if (this.code.toLowerCase() === 'ekart' || this.code.toLowerCase() === 'delhivery') {
+      try {
+        const providerCode = this.code.toUpperCase();
+        const provider = CourierFactory.getProvider(providerCode);
+        const unifiedOrder: UnifiedOrderData = {
+          order_id: input.orderId,
+          payment_mode: input.payment_mode === 'cod' ? 'COD' : 'PREPAID',
+          cod_amount: input.cod_amount,
+          total_value: input.declared_value,
+          dimensions: { length: 10, width: 10, height: 10, weight: Math.round(input.package.weight * 1000) },
+          pickup_address: { 
+            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '')}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '')}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
+            phone: input.originPhone || '9999999999', 
+            address_line1: input.originAddress || 'Warehouse', 
+            city: 'City', 
+            state: 'State', 
+            pincode: input.originPincode, 
+            country: 'India' 
+          },
+          delivery_address: { name: input.customer.name, phone: input.customer.phone, address_line1: input.shipping_address.address_line_1, city: input.shipping_address.city, state: input.shipping_address.state, pincode: input.shipping_address.postal_code, country: 'India' },
+          items: []
+        };
+        const result = await provider.createShipment(unifiedOrder);
+        const isMock = this.code.toLowerCase() === 'ekart'; 
+        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, mock: isMock };
+      } catch (err: any) {
+        return { success: false, error: err.message, mock: this.code.toLowerCase() === 'ekart' };
+      }
+    }
+
     if (isCourierLive(this.code as any)) {
       try {
         return await this.bookLive(input);
@@ -64,6 +108,23 @@ export class CourierAdapter {
   }
 
   async track(awbNumber: string): Promise<TrackingResult> {
+    if (this.code.toLowerCase() === 'ekart' || this.code.toLowerCase() === 'delhivery') {
+      try {
+        const providerCode = this.code.toUpperCase();
+        const provider = CourierFactory.getProvider(providerCode);
+        const trackRes = await provider.trackShipment(awbNumber);
+        const isMock = this.code.toLowerCase() === 'ekart';
+        return {
+          awbNumber,
+          currentStatus: trackRes.current_status,
+          events: [{ status: trackRes.current_status, location: trackRes.location || '', description: trackRes.raw_status, timestamp: new Date(trackRes.timestamp) }],
+          mock: isMock
+        };
+      } catch (err) {
+        return { awbNumber, currentStatus: 'unknown', events: [], mock: this.code.toLowerCase() === 'ekart' };
+      }
+    }
+
     if (isCourierLive(this.code as any)) {
       try {
         return await this.trackLive(awbNumber);
@@ -127,17 +188,17 @@ export class CourierAdapter {
       data: JSON.stringify({
         shipments: [
           {
-            name: input.consigneeName,
-            add: input.consigneeAddress,
-            city: input.consigneeCity,
-            state: input.consigneeState,
-            pin: input.consigneePincode,
-            phone: input.consigneePhone,
+            name: input.customer.name,
+            add: input.shipping_address.address_line_1,
+            city: input.shipping_address.city,
+            state: input.shipping_address.state,
+            pin: input.shipping_address.postal_code,
+            phone: input.customer.phone,
             order: input.mozopostOrderId,
-            payment_mode: input.paymentMode === 'cod' ? 'COD' : 'Prepaid',
-            cod_amount: input.codAmount || 0,
-            total_amount: input.declaredValue || 0,
-            weight: Math.round(input.weightKg * 1000),
+            payment_mode: input.payment_mode === 'cod' ? 'COD' : 'Prepaid',
+            cod_amount: input.cod_amount || 0,
+            total_amount: input.declared_value || 0,
+            weight: Math.round(input.package.weight * 1000),
           },
         ],
         pickup_location: { name: 'Primary' },

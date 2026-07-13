@@ -68,3 +68,119 @@ webhooksRouter.post(
     res.json({ message: 'Webhook processed' });
   }),
 );
+
+/**
+ * Normalization Engine:
+ * Maps Partner-specific statuses (Ekart) to Mozopost unified statuses.
+ */
+function normalizeEkartStatus(rawStatus: string): string {
+  const statusMap: Record<string, string> = {
+    'Pickup_Scheduled': 'manifested',
+    'Picked_Up': 'picked_up',
+    'In_Transit': 'in_transit',
+    'Out_of_Hub': 'in_transit',
+    'Out_For_Delivery': 'out_for_delivery',
+    'Delivered': 'delivered',
+    'Delivery_Failed': 'failed', // triggers NDR logic below
+    'RTO_Initiated': 'rto_initiated',
+    'RTO_Delivered': 'rto_delivered',
+    'Cancelled': 'cancelled'
+  };
+
+  return statusMap[rawStatus] || 'in_transit'; // default fallback
+}
+
+/**
+ * Endpoint for Ekart to push real-time tracking updates.
+ * POST /api/v1/webhooks/ekart
+ */
+webhooksRouter.post(
+  '/ekart',
+  ah(async (req, res) => {
+    // Ekart Webhook Payload Example:
+    // { "awb": "FMPC12345678", "status": "Out_For_Delivery", "timestamp": "...", "location": "..." }
+    const { awb, status, location, timestamp, reason } = req.body;
+
+    if (!awb || !status) throw new ApiError(400, 'awb and status are required');
+
+    const unifiedStatus = normalizeEkartStatus(status);
+    console.log(`[WEBHOOK - EKART] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
+
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
+    if (!order) throw new ApiError(404, 'No order found for this AWB');
+
+    await query(
+      `INSERT INTO tracking_events (order_id, status, location, description, source)
+       VALUES ($1,$2,$3,$4,'webhook')`,
+      [order.id, unifiedStatus, location || '', reason || status],
+    );
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+      unifiedStatus, status, order.id,
+    ]);
+
+    // Handle NDR
+    if (unifiedStatus === 'failed') {
+      const lastAttempt = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text as count FROM ndr_records WHERE order_id = $1`,
+        [order.id],
+      );
+      const attemptNumber = parseInt(lastAttempt?.count || '0', 10) + 1;
+      await query(
+        `INSERT INTO ndr_records (order_id, attempt_number, ndr_reason) VALUES ($1,$2,$3)`,
+        [order.id, attemptNumber, reason || 'Delivery Failed'],
+      );
+    }
+
+    res.json({ success: true, message: 'Ekart Webhook processed' });
+  })
+);
+
+/**
+ * Normalization Engine: Delhivery
+ */
+function normalizeDelhiveryStatus(rawStatus: string): string {
+  const statusMap: Record<string, string> = {
+    'Manifested': 'manifested',
+    'Picked Up': 'picked_up',
+    'In Transit': 'in_transit',
+    'Pending': 'in_transit',
+    'Dispatched': 'in_transit',
+    'Out for Delivery': 'out_for_delivery',
+    'Delivered': 'delivered',
+    'RTO': 'rto_initiated',
+    'Returned': 'rto_delivered',
+    'Cancelled': 'cancelled'
+  };
+  return statusMap[rawStatus] || 'in_transit';
+}
+
+/**
+ * Endpoint for Delhivery to push real-time tracking updates.
+ * POST /api/v1/webhooks/delhivery
+ */
+webhooksRouter.post(
+  '/delhivery',
+  ah(async (req, res) => {
+    // Delhivery Payload structure: { "Waybill": "...", "Status": { "Status": "Out for Delivery", ... } }
+    const { Waybill, Status } = req.body;
+
+    if (!Waybill || !Status?.Status) throw new ApiError(400, 'Waybill and Status are required');
+
+    const unifiedStatus = normalizeDelhiveryStatus(Status.Status);
+    console.log(`[WEBHOOK - DELHIVERY] Received status ${Status.Status} for AWB ${Waybill}. Mapped to ${unifiedStatus}`);
+
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [Waybill]);
+    if (!order) throw new ApiError(404, 'No order found for this AWB');
+
+    await query(
+      `INSERT INTO tracking_events (order_id, status, location, description, source)
+       VALUES ($1,$2,$3,$4,'webhook')`,
+      [order.id, unifiedStatus, Status.Location || '', Status.Instructions || Status.Status],
+    );
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+      unifiedStatus, Status.Status, order.id,
+    ]);
+
+    res.json({ success: true, message: 'Delhivery Webhook processed' });
+  })
+);
