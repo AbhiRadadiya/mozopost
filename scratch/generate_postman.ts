@@ -108,15 +108,27 @@ for (const r of routes) {
 
     const mockBodyRaw = getMockBody(method, fullPath);
 
+    // Build headers dynamically
+    const headers = [];
+    
+    // Auth header (Exclude for Webhooks and Shopify App APIs)
+    if (group !== "Shopify App APIs" && group !== "Webhooks" && !fullPath.includes('/auth/register') && !fullPath.includes('/auth/login')) {
+       headers.push({ key: "Authorization", value: "Bearer {{access_token}}", type: "text" });
+    }
+
+    // Content Type
+    headers.push({ key: "Content-Type", value: "application/json", type: "text" });
+
+    // Store Token (ONLY for Shopify App APIs)
+    if (group === "Shopify App APIs") {
+        headers.push({ key: "X-Mozopost-Store-Token", value: "{{store_token}}", type: "text" });
+    }
+
     subFolder.item.push({
       name: `[${method}] ${fullPathPostman}`,
       request: {
         method: method,
-        header: [
-            { key: "Authorization", value: "Bearer {{access_token}}", type: "text" },
-            { key: "Content-Type", value: "application/json", type: "text" },
-            { key: "X-Mozopost-Store-Token", value: "{{store_token}}", type: "text" }
-        ],
+        header: headers,
         body: mockBodyRaw ? {
             mode: "raw",
             raw: mockBodyRaw
@@ -148,4 +160,4 @@ const collection = {
 };
 
 fs.writeFileSync('Mozopost_Full_API_Collection.postman_collection.json', JSON.stringify(collection, null, 2));
-console.log(`Successfully generated Postman collection with mock bodies for ${totalEndpoints} endpoints.`);
+console.log(`Successfully generated Postman collection (no auth for Shopify APIs) with mock bodies for ${totalEndpoints} endpoints.`);

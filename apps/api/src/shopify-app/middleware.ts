@@ -44,6 +44,15 @@ export async function requireShopifyStore(
     return;
   }
 
+  // Validate UUID format to prevent PostgreSQL 500 errors if passed an invalid string (like "{{store_token}}")
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(storeToken.trim())) {
+    res.status(401).json({
+      error: 'Invalid X-Mozopost-Store-Token format. It must be a valid UUID.',
+    });
+    return;
+  }
+
   const store = await queryOne<{
     id: string;
     seller_id: string;
