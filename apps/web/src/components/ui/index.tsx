@@ -267,4 +267,3 @@ export function StatCard({
   );
 }
 
-export * from './DataTable';
