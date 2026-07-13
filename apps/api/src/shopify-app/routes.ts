@@ -60,12 +60,23 @@ async function getDefaultWarehouse(sellerId: string) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. STORE VERIFICATION API
-// GET /api/v1/shopify-app/verify
+// GET /api/v1/shopify-app/verify?store_name=xyz
 // ─────────────────────────────────────────────────────────────────────────────
 shopifyAppRouter.get(
   '/verify',
   ah(async (req: ShopifyAppRequest, res: Response) => {
     const store = req.store!;
+    const requestedStoreName = req.query.store_name as string;
+
+    if (!requestedStoreName) {
+      throw new ApiError(400, 'store_name query parameter is required for verification.');
+    }
+
+    // Basic string comparison (could be case-insensitive if needed, but exact match is safer)
+    if (store.store_name !== requestedStoreName) {
+      throw new ApiError(401, 'Invalid store_name for the provided store token.');
+    }
+
     const seller = await queryOne<{ business_name: string }>(
       `SELECT s.business_name FROM sellers s WHERE s.id = $1`,
       [store.seller_id],
