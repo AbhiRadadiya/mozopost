@@ -102,63 +102,7 @@ ordersRouter.post(
       codAmount: dto.cod_amount,
     });
 
-    // Fetch warehouse details to get origin pincode
-    const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(`SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [dto.warehouse_id || null]);
-    const originPincode = warehouseRes?.pincode || '110001';
 
-    // Resolve courier (manual or auto)
-    const reqCourierId = dto.shipping?.courier_id;
-    let rate;
-    if (reqCourierId) {
-      rate = await calculateRate({
-        courierId: reqCourierId,
-        sellerId,
-        weightKg: billedWeight,
-        paymentMode: dto.payment_mode,
-        codAmount: dto.cod_amount,
-      });
-    } else {
-      rate = await autoAllocateCourier(sellerId, originPincode, dto.shipping_address.postal_code, billedWeight, dto.payment_mode, dto.cod_amount);
-    }
-    if (!rate) throw new ApiError(422, 'No courier available for this route/weight combination');
-
-    const wallet = await queryOne<{ id: string; balance: string; credit_outstanding: string }>(
-      `SELECT id, balance, COALESCE(credit_outstanding,0) AS credit_outstanding FROM wallets WHERE seller_id = $1`,
-      [sellerId],
-    );
-    if (!wallet) throw new ApiError(500, 'Wallet not found for seller');
-
-    const balance     = parseFloat(wallet.balance);
-    const outstanding = parseFloat(wallet.credit_outstanding);
-
-    // Check if seller has a credit facility (postpaid wallet)
-    const creditFacility = await queryOne<any>(
-      `SELECT * FROM credit_facilities WHERE seller_id = $1 AND status = 'active'`,
-      [sellerId],
-    );
-
-    let useCredit = false;
-    let availableToSpend = balance; // prepaid only by default
-
-    if (creditFacility) {
-      const creditLimit    = parseFloat(creditFacility.credit_limit);
-      const availableCredit = creditLimit - outstanding;
-      availableToSpend = balance + availableCredit; // wallet + remaining credit
-      useCredit = balance < rate.totalFreight; // only go to credit if wallet can't cover
-
-      // Hard block: credit facility exhausted
-      if (creditFacility.auto_block_at_limit && availableCredit <= 0 && balance < rate.totalFreight) {
-        throw new ApiError(402, 'Credit limit exhausted. Please recharge your wallet.');
-      }
-      if (availableToSpend < rate.totalFreight) {
-        throw new ApiError(402, `Insufficient balance. Wallet ₹${balance.toFixed(2)} + Available credit ₹${availableCredit.toFixed(2)} < Required ₹${rate.totalFreight}`);
-      }
-    } else {
-      // Prepaid only — block if insufficient
-      if (balance < rate.totalFreight) {
-        throw new ApiError(402, `Insufficient wallet balance. Required ₹${rate.totalFreight}, available ₹${balance.toFixed(2)}`);
-      }
-    }
 
     const order = await withTransaction(async (client) => {
       const orderRes = await client.query(
@@ -185,7 +129,7 @@ ordersRouter.post(
           dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
           dto.warehouse_id || null, deadWeightKg, lengthCm || null, widthCm || null, heightCm || null, volWeight, billedWeight,
           dto.declared_value, dto.items ? dto.items.length || 1 : 1, dto.notes || null,
-          rate.courierId, !reqCourierId, rate.baseFreight, rate.codCharge, rate.marginApplied, rate.totalFreight, dto.cod_amount,
+          null, false, 0, 0, 0, 0, dto.cod_amount,
           fraud.score, JSON.stringify(fraud.flags),
         ],
       );
