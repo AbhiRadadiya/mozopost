@@ -529,7 +529,7 @@ export default function ProfilePage() {
               <div className="text-[16px] font-semibold text-[#2F3A22]">TPL Priorities</div>
               <div className="text-[12px] text-[#8A9270] mt-[4px]">Order is tried with the first TPL; if it fails, the next is used</div>
               <button
-                onClick={() => alert("View Rates Modal")}
+                onClick={() => router.push('/dashboard/rate-card')}
                 className="inline-block mt-[14px] bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-medium hover:bg-[#E0E7CE] cursor-pointer"
               >
                 View Shipping Rates

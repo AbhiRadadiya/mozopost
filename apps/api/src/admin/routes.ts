@@ -29,6 +29,24 @@ couriersRouter.get(
   }),
 );
 
+couriersRouter.get(
+  '/rate-cards',
+  ah(async (req: AuthedRequest, res) => {
+    if (req.user!.role !== 'seller') {
+      return res.status(403).json({ error: 'Only sellers can access this endpoint' });
+    }
+    const rows = await query(
+      `SELECT DISTINCT ON (c.id) rc.*, c.name as courier_name, c.code as courier_code
+       FROM rate_cards rc 
+       JOIN couriers c ON c.id = rc.courier_id
+       WHERE (rc.seller_id = $1 OR rc.seller_id IS NULL) AND rc.is_active = true
+       ORDER BY c.id, rc.seller_id NULLS LAST, rc.base_rate ASC`,
+      [req.user!.sellerId]
+    );
+    res.json({ rateCards: rows });
+  })
+);
+
 // ════════════════════════════════════════════════════════════
 // MASTER ADMIN — merchant management, margins, wallet control, COD
 // ════════════════════════════════════════════════════════════

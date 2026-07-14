@@ -51,7 +51,7 @@ const createOrderSchema = z.object({
   }).optional(),
   notes: z.string().optional(),
   metadata: z.any().optional(),
-  warehouse_id: z.string().uuid("Invalid Warehouse selection").optional(),
+  warehouse_id: z.string().nullable().optional().transform(v => v === "" ? null : v),
 });
 
 ordersRouter.post(
@@ -191,111 +191,13 @@ ordersRouter.post(
       );
       const newOrder = orderRes.rows[0];
 
-      const charge = rate.totalFreight;
-
-      if (useCredit && creditFacility) {
-        // Deduct from credit: wallet goes negative (or partial wallet + partial credit)
-        const walletPays  = Math.min(balance, charge);
-        const creditPays  = charge - walletPays;
-        const balAfter    = balance - walletPays;
-        const newOutstanding = outstanding + creditPays;
-
-        await client.query(
-          `UPDATE wallets SET balance = $1, credit_outstanding = $2 WHERE id = $3`,
-          [balAfter, newOutstanding, wallet.id],
-        );
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ($1,'credit_utilized',$2,$3,$4,$5,$6)`,
-          [wallet.id, charge, balance, balAfter, newOrder.id,
-           `Freight on credit — wallet ₹${walletPays.toFixed(2)}, credit ₹${creditPays.toFixed(2)} — order ${newOrder.mozopost_order_id}`],
-        );
-        await client.query(
-          `INSERT INTO credit_transactions
-             (credit_facility_id, seller_id, order_id, type, amount, outstanding_before, outstanding_after, description)
-           VALUES ($1,$2,$3,'utilized',$4,$5,$6,$7)`,
-          [creditFacility.id, sellerId, newOrder.id, creditPays, outstanding, newOutstanding,
-           `Freight for order ${newOrder.mozopost_order_id}`],
-        );
-      } else {
-        // Normal prepaid debit
-        const balBefore = balance;
-        const balAfter  = balBefore - charge;
-        await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ($1,'debit',$2,$3,$4,$5,$6)`,
-          [wallet.id, charge, balBefore, balAfter, newOrder.id,
-           `Freight charge for order ${newOrder.mozopost_order_id}`],
-        );
-      }
-
       return newOrder;
     });
 
-    // Book AWB with courier (mock or live depending on configured keys)
-    const adapter = getAdapter(rate.courierCode);
-
-    const booking = await adapter.book({
-      orderId: order.id,
-      mozopostOrderId: order.mozopost_order_id,
-      customer: {
-        name: dto.customer.name,
-        phone: dto.customer.phone,
-        email: dto.customer.email,
-      },
-      shipping_address: {
-        address_line_1: dto.shipping_address.address_line_1,
-        address_line_2: dto.shipping_address.address_line_2,
-        city: dto.shipping_address.city,
-        state: dto.shipping_address.state,
-        postal_code: dto.shipping_address.postal_code,
-      },
-      originPincode: originPincode,
-      warehouseId: warehouseRes?.id,
-      originName: warehouseRes?.name,
-      originPhone: warehouseRes?.contact_phone,
-      originAddress: warehouseRes?.address_line1,
-      package: {
-        weight: billedWeight,
-      },
-      payment_mode: dto.payment_mode,
-      cod_amount: dto.cod_amount,
-      declared_value: dto.declared_value,
-    });
-
-    if (booking.success) {
-      await query(`UPDATE orders SET awb_number = $1, status = 'booked' WHERE id = $2`, [booking.awbNumber, order.id]);
-      await query(
-        `INSERT INTO tracking_events (order_id, status, location, description, source)
-         VALUES ($1,'booked','Origin Hub','Shipment booked with courier',$2)`,
-        [order.id, booking.mock ? 'mock' : 'live'],
-      );
-
-      // Non-blocking: push fulfillment back to Shopify if this order came from Shopify
-      pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
-        .catch(err => console.error('[orders] Shopify fulfillment push failed:', err));
-    } else {
-      // Revert if booking failed (refund)
-      await withTransaction(async (client) => {
-        await client.query(`UPDATE orders SET status = 'unprocessed', courier_id = NULL WHERE id = $1`, [order.id]);
-        const w2 = await client.query(`SELECT balance FROM wallets WHERE seller_id = $1`, [sellerId]);
-        const currBal = parseFloat(w2.rows[0].balance);
-        const refBalAfter = currBal + rate.totalFreight;
-        await client.query(`UPDATE wallets SET balance = $1 WHERE seller_id = $2`, [refBalAfter, sellerId]);
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ((SELECT id FROM wallets WHERE seller_id = $1),'credit',$2,$3,$4,$5,$6)`,
-          [sellerId, rate.totalFreight, currBal, refBalAfter, order.id, `Refund: Booking failed for ${order.mozopost_order_id}`],
-        );
-      });
-      throw new ApiError(400, booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking');
-    }
-
     res.status(201).json({
-      order: { ...order, awb_number: booking.awbNumber, status: 'booked' },
+      order: order,
       fraud,
-      courierMock: booking.mock,
+      courierMock: false,
     });
   }),
 );

@@ -369,7 +369,7 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
           courier_id: form.shipping.courier_id || null,
         }
       });
-      setToast({ open: true, message: `Order ${data.order.mozopost_order_id} booked! AWB: ${data.order.awb_number}`, severity: 'success' });
+      setToast({ open: true, message: `Order ${data.order.mozopost_order_id} successfully created!`, severity: 'success' });
       setForm(emptyForm); setFraud(null);
       setTimeout(() => { onSuccess(); onClose(); }, 1500);
     } catch (err: any) { 
@@ -489,12 +489,8 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
                 Volumetric: <strong className="font-mono-nb">{calcVolWeight().toFixed(3)} kg</strong> — billed at the higher of dead/vol weight
               </div>
             )}
-            <div className="grid grid-cols-2 gap-4 mt-4">
+            <div className="mt-4">
               <ProInput label="Declared Value (₹)" type="number" placeholder="500" value={form.declared_value} onChange={e => set('declared_value', e.target.value)} />
-              <ProSelect label="Courier" value={form.shipping.courier_id} onChange={e => setShippingInfo('courier_id', e.target.value)}>
-                <option value="">Auto-allocate (cheapest)</option>
-                {couriers.map(c => <option key={c.id} value={c.id}>{c.name} {c.isLive ? '· LIVE' : '· mock'}</option>)}
-              </ProSelect>
             </div>
           </div>
         </div>
@@ -505,7 +501,7 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
           <button type="button" onClick={handleSubmit} disabled={submitting}
             className="flex-1 py-2.5 rounded-lg bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] text-sm font-semibold hover:bg-[#E0E7CE] transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
             {submitting ? <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg> : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 13l4 4L19 7" /></svg>}
-            {submitting ? 'Booking...' : 'Book Shipment'}
+            {submitting ? 'Creating...' : 'Create Order'}
           </button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../auth/jwt';
+import { ZodError } from 'zod';
 
 export interface AuthedRequest extends Request {
   user?: JwtPayload;
@@ -45,6 +46,10 @@ export function requireRole(...roles: string[]) {
 export function errorHandler(err: any, req: Request, res: Response, next: NextFunction) {
   if (err instanceof ApiError) {
     return res.status(err.status).json({ error: err.message });
+  }
+  if (err instanceof ZodError) {
+    const errorMessages = err.errors.map((e) => e.message).join(', ');
+    return res.status(400).json({ error: `Validation error: ${errorMessages}`, details: err.errors });
   }
   console.error('[unhandled error]', err);
   return res.status(500).json({ error: 'Internal server error' });
