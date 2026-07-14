@@ -23,13 +23,19 @@ export interface BookingInput {
   originName?: string;
   originPhone?: string;
   originAddress?: string;
+  originAddress2?: string;
+  originCity?: string;
+  originState?: string;
   package: {
     weight: number;
+    length?: number;
+    width?: number;
+    height?: number;
   };
+  items?: Array<{ name: string; sku: string; quantity: number; price: number }>;
   payment_mode: 'prepaid' | 'cod';
   cod_amount: number;
   declared_value: number;
-  items?: Array<{ name: string; sku: string; quantity: number; price: number }>;
 }
 
 export interface BookingResult {
@@ -65,11 +71,19 @@ export interface TrackingResult {
  * credentials are present.
  */
 export class CourierAdapter {
-  constructor(private code: string) {}
+  private readonly normalizedCode: string;
+
+  constructor(private code: string) {
+    this.normalizedCode = code.toLowerCase();
+  }
+
+  private usesProvider(): boolean {
+    return ['ekart', 'delhivery', 'xpressbees'].includes(this.normalizedCode);
+  }
 
   async book(input: BookingInput): Promise<BookingResult> {
-    const lc = this.code.toLowerCase();
-    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
+    if (this.usesProvider()) {
+      if (!isCourierLive(this.normalizedCode)) return this.bookMock(input);
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
@@ -78,26 +92,45 @@ export class CourierAdapter {
           payment_mode: input.payment_mode === 'cod' ? 'COD' : 'PREPAID',
           cod_amount: input.cod_amount,
           total_value: input.declared_value,
-          dimensions: { length: 10, width: 10, height: 10, weight: Math.round(input.package.weight * 1000) },
-          pickup_address: { 
-            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '')}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '')}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
-            phone: input.originPhone || '9999999999', 
-            address_line1: input.originAddress || 'Warehouse', 
-            city: 'City', 
-            state: 'State', 
-            pincode: input.originPincode, 
-            country: 'India' 
+          dimensions: {
+            length: input.package.length || 10,
+            width: input.package.width || 10,
+            height: input.package.height || 10,
+            weight: Math.round(input.package.weight * 1000),
           },
-          delivery_address: { name: input.customer.name, phone: input.customer.phone, address_line1: input.shipping_address.address_line_1, city: input.shipping_address.city, state: input.shipping_address.state, pincode: input.shipping_address.postal_code, country: 'India' },
-          items: input.items && input.items.length 
-            ? input.items 
-            : [{ name: `Order ${input.mozopostOrderId || input.orderId}`, sku: 'SKU001', quantity: 1, price: input.declared_value }]
+          pickup_address: {
+            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '')}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '')}` : `MZP_WH_${input.originPincode || 'DEF'}`),
+            phone: input.originPhone || '9999999999',
+            address_line1: input.originAddress || 'Warehouse',
+            address_line2: input.originAddress2,
+            city: input.originCity || 'Unknown',
+            state: input.originState || 'Unknown',
+            pincode: input.originPincode,
+            country: 'India',
+          },
+          delivery_address: {
+            name: input.customer.name,
+            phone: input.customer.phone,
+            email: input.customer.email,
+            address_line1: input.shipping_address.address_line_1,
+            address_line2: input.shipping_address.address_line_2,
+            city: input.shipping_address.city,
+            state: input.shipping_address.state,
+            pincode: input.shipping_address.postal_code,
+            country: 'India',
+          },
+          items: input.items && input.items.length
+            ? input.items
+            : [{ name: `Order ${input.mozopostOrderId || input.orderId}`, sku: 'SKU001', quantity: 1, price: input.declared_value }],
         };
         const result = await provider.createShipment(unifiedOrder);
-        // Ekart, Delhivery, and XpressBees are now live integrations via their unified providers
-        // We will no longer force Ekart as mock.
-        const isMock = false; 
-        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, mock: isMock, labelUrl: result.label_url };
+        return {
+          success: result.success,
+          awbNumber: result.awb_number,
+          error: result.error_message,
+          mock: false,
+          labelUrl: result.label_url,
+        };
       } catch (err: any) {
         return { success: false, error: err.message, mock: false };
       }
@@ -115,18 +148,28 @@ export class CourierAdapter {
   }
 
   async track(awbNumber: string): Promise<TrackingResult> {
-    const lc = this.code.toLowerCase();
-    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
+    if (this.usesProvider()) {
+      if (!isCourierLive(this.normalizedCode)) return this.trackMock(awbNumber);
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
         const trackRes = await provider.trackShipment(awbNumber);
-        const isMock = false;
+        const events = trackRes.events?.map((event) => ({
+          status: event.status,
+          location: event.location || '',
+          description: event.description || event.raw_status,
+          timestamp: new Date(event.timestamp),
+        })) || [{
+          status: trackRes.current_status,
+          location: trackRes.location || '',
+          description: trackRes.raw_status,
+          timestamp: new Date(trackRes.timestamp),
+        }];
         return {
           awbNumber,
           currentStatus: trackRes.current_status,
-          events: [{ status: trackRes.current_status, location: trackRes.location || '', description: trackRes.raw_status, timestamp: new Date(trackRes.timestamp) }],
-          mock: isMock
+          events,
+          mock: false,
         };
       } catch (err) {
         return { awbNumber, currentStatus: 'unknown', events: [], mock: false };
@@ -142,6 +185,12 @@ export class CourierAdapter {
       }
     }
     return this.trackMock(awbNumber);
+  }
+
+  async cancel(awbNumber: string): Promise<boolean> {
+    if (!this.usesProvider()) return false;
+    if (!isCourierLive(this.normalizedCode)) return true;
+    return CourierFactory.getProvider(this.code.toUpperCase()).cancelShipment(awbNumber);
   }
 
   // ── MOCK IMPLEMENTATIONS (used when no API key is configured) ──────

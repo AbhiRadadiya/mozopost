@@ -38,6 +38,7 @@ export interface ServiceabilityRequest {
   delivery_pincode: string;
   payment_mode: 'PREPAID' | 'COD';
   weight: number; // in grams
+  order_amount?: number;
 }
 
 export interface ServiceabilityResponse {
@@ -60,6 +61,13 @@ export interface TrackResponse {
   raw_status: string; // Partner specific status
   location?: string;
   timestamp: string;
+  events?: Array<{
+    status: string;
+    raw_status: string;
+    location?: string;
+    description?: string;
+    timestamp: string;
+  }>;
 }
 
 /**

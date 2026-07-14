@@ -52,9 +52,18 @@ export const env = {
     delhivery: { apiKey: process.env.DELHIVERY_API_KEY || '', baseUrl: process.env.DELHIVERY_BASE_URL || 'https://track.delhivery.com', clientName: process.env.DELHIVERY_CLIENT_NAME || '' },
     bluedart: { loginId: process.env.BLUEDART_LOGIN_ID || '', licenseKey: process.env.BLUEDART_LICENSE_KEY || '' },
     dtdc: { apiKey: process.env.DTDC_API_KEY || '', customerCode: process.env.DTDC_CUSTOMER_CODE || '' },
-    ekart: { clientId: process.env.EKART_CLIENT_ID || '', username: process.env.EKART_USERNAME || '', password: process.env.EKART_PASSWORD || '', baseUrl: process.env.EKART_BASE_URL || 'https://app.elite.ekartlogistics.in' },
+    ekart: {
+      clientId: process.env.EKART_CLIENT_ID || process.env.EKART_MERCHANT_ID || '',
+      username: process.env.EKART_USERNAME || '',
+      password: process.env.EKART_PASSWORD || '',
+      baseUrl: process.env.EKART_BASE_URL || 'https://app.elite.ekartlogistics.in',
+    },
     shadowfax: { apiKey: process.env.SHADOWFAX_API_KEY || '' },
-    xpressbees: { email: process.env.XPRESSBEES_EMAIL || '', password: process.env.XPRESSBEES_PASSWORD || '' },
+    xpressbees: {
+      email: process.env.XPRESSBEES_EMAIL || '',
+      password: process.env.XPRESSBEES_PASSWORD || '',
+      baseUrl: process.env.XPRESSBEES_BASE_URL || 'https://shipment.xpressbees.com',
+    },
     ecomexpress: { username: process.env.ECOMEXPRESS_USERNAME || '', password: process.env.ECOMEXPRESS_PASSWORD || '' },
     amazon_shipping: { clientId: process.env.AMAZON_SHIPPING_CLIENT_ID || '', clientSecret: process.env.AMAZON_SHIPPING_CLIENT_SECRET || '' },
     india_post: { apiKey: process.env.INDIA_POST_API_KEY || '' },
@@ -63,8 +72,25 @@ export const env = {
   },
 };
 
-export function isCourierLive(code: keyof typeof env.COURIERS): boolean {
-  const creds = env.COURIERS[code] as Record<string, string>;
-  if (!creds) return false;
-  return Object.values(creds).some((v) => v && v.length > 0);
+export function isCourierLive(code: keyof typeof env.COURIERS | string): boolean {
+  switch (code.toLowerCase()) {
+    case 'delhivery':
+      return Boolean(env.COURIERS.delhivery.apiKey);
+    case 'ekart':
+      return Boolean(env.COURIERS.ekart.clientId && env.COURIERS.ekart.username && env.COURIERS.ekart.password);
+    case 'xpressbees':
+      return Boolean(env.COURIERS.xpressbees.email && env.COURIERS.xpressbees.password);
+    case 'bluedart':
+      return Boolean(env.COURIERS.bluedart.loginId && env.COURIERS.bluedart.licenseKey);
+    case 'dtdc':
+      return Boolean(env.COURIERS.dtdc.apiKey && env.COURIERS.dtdc.customerCode);
+    case 'ecomexpress':
+      return Boolean(env.COURIERS.ecomexpress.username && env.COURIERS.ecomexpress.password);
+    case 'amazon_shipping':
+      return Boolean(env.COURIERS.amazon_shipping.clientId && env.COURIERS.amazon_shipping.clientSecret);
+    default: {
+      const credentials = env.COURIERS[code.toLowerCase() as keyof typeof env.COURIERS] as Record<string, string> | undefined;
+      return Boolean(credentials && Object.entries(credentials).some(([key, value]) => key !== 'baseUrl' && value));
+    }
+  }
 }

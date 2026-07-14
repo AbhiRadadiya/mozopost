@@ -77,10 +77,16 @@ that courier's adapter automatically switches from mock to live — no code
 or restart-logic changes needed beyond restarting the API process to reload
 env vars.
 
-A full reference implementation is included for **Delhivery**
-(`apps/api/src/couriers/adapter.ts` → `bookDelhivery` / `trackDelhivery`) as
-a template. To wire up another courier, add a similar method following
-their API docs and a `case` in the `bookLive`/`trackLive` switch statements.
+Live provider implementations are included for **Delhivery**, **Ekart Elite**,
+and **Xpressbees** under `apps/api/src/couriers/providers`. Each supports
+serviceability, booking, tracking, and cancellation behind the shared
+`CourierProvider` interface. Ekart and Xpressbees cache authentication tokens
+and retry once after an expired-token response.
+
+Configure Ekart with `EKART_CLIENT_ID`, `EKART_USERNAME`, and `EKART_PASSWORD`.
+Configure Xpressbees with `XPRESSBEES_EMAIL` and `XPRESSBEES_PASSWORD`. When a
+complete credential set is absent, the adapter keeps using deterministic mock
+booking and tracking responses.
 
 ### Payments (wallet recharge)
 Add `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` to `apps/api/.env`, and

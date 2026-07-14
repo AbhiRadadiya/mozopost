@@ -8,7 +8,7 @@ import {
   TrackResponse,
   Address,
 } from '../core/CourierProvider';
-import { env } from '../../config/env';
+import { env, isCourierLive } from '../../config/env';
 
 /**
  * Delhivery B2C (Express) Logistics Adapter
@@ -74,6 +74,8 @@ export class DelhiveryProvider implements CourierProvider {
 
   // ── serviceability ──────────────────────────────────────────────────
   async checkServiceability(req: ServiceabilityRequest): Promise<ServiceabilityResponse> {
+    if (!isCourierLive('delhivery')) return { is_serviceable: true, estimated_delivery_days: 4 };
+
     try {
       const res = await axios.get(`${this.baseUrl}/c/api/pin-codes/json/?filter_codes=${req.delivery_pincode}`, {
         headers: this.authHeaders(),
@@ -363,6 +365,8 @@ export class DelhiveryProvider implements CourierProvider {
 
   // ── warehouse registration ──────────────────────────────────────────
   async registerWarehouse(warehouseId: string, address: Address, sellerName: string): Promise<boolean> {
+    if (!isCourierLive('delhivery')) return true;
+
     // Accept either a raw warehouse id or an already-formatted name.
     const warehouseName = warehouseId.startsWith('MZP_') ? warehouseId : `MZP_${warehouseId.replace(/-/g, '')}`;
 

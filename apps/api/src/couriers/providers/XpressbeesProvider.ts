@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { env } from '../../config/env';
+import { env, isCourierLive } from '../../config/env';
 import {
   CourierProvider,
   ServiceabilityRequest,
@@ -46,7 +46,7 @@ const XB_STATUS_MAP: Record<string, string> = {
 export class XpressbeesProvider implements CourierProvider {
   public readonly providerCode = 'XPRESSBEES';
 
-  private baseUrl = 'https://shipment.xpressbees.com/api';
+  private baseUrl: string;
   private email: string;
   private password: string;
 
@@ -56,6 +56,7 @@ export class XpressbeesProvider implements CourierProvider {
   constructor() {
     this.email = env.COURIERS.xpressbees.email;
     this.password = env.COURIERS.xpressbees.password;
+    this.baseUrl = `${env.COURIERS.xpressbees.baseUrl.replace(/\/$/, '')}/api`;
   }
 
   // ── auth ────────────────────────────────────────────────────────────
@@ -110,6 +111,8 @@ export class XpressbeesProvider implements CourierProvider {
 
   // ── serviceability + rate ───────────────────────────────────────────
   async checkServiceability(req: ServiceabilityRequest): Promise<ServiceabilityResponse> {
+    if (!isCourierLive('xpressbees')) return { is_serviceable: true, estimated_delivery_days: 4 };
+
     try {
       const data = await this.authed('post', '/courier/serviceability', {
         origin: req.pickup_pincode,

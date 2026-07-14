@@ -8,7 +8,7 @@ import {
   TrackResponse,
   Address,
 } from '../core/CourierProvider';
-import { env } from '../../config/env';
+import { env, isCourierLive } from '../../config/env';
 
 /**
  * Ekart (Elite) Logistics Adapter
@@ -115,6 +115,8 @@ export class EkartProvider implements CourierProvider {
   }
 
   async checkServiceability(req: ServiceabilityRequest): Promise<ServiceabilityResponse> {
+    if (!isCourierLive('ekart')) return { is_serviceable: true, estimated_delivery_days: 3 };
+
     try {
       const data = await this.authed('get', `/api/v2/serviceability/${req.delivery_pincode}`);
       console.log("data", data);
@@ -267,6 +269,28 @@ export class EkartProvider implements CourierProvider {
     } catch (err: any) {
       console.error('[EKART] Label download failed:', err.message);
       return null;
+    }
+  }
+
+  async registerWarehouse(warehouseId: string, address: Address): Promise<boolean> {
+    if (!isCourierLive('ekart')) return true;
+    try {
+      const data = await this.authed('post', '/api/v2/address', {
+        body: {
+          alias: `MZP_${warehouseId.replace(/-/g, '')}`.slice(0, 50),
+          phone: Number(String(address.phone).replace(/\D/g, '').slice(-10)),
+          address_line1: address.address_line1,
+          address_line2: address.address_line2 || null,
+          pincode: Number(address.pincode),
+          city: address.city,
+          state: address.state,
+          country: address.country || 'India',
+        },
+      });
+      return data?.status === true;
+    } catch (err: any) {
+      console.error('[EKART] Warehouse registration failed:', err.message);
+      return false;
     }
   }
 

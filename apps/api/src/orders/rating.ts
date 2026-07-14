@@ -119,6 +119,7 @@ export async function autoAllocateCourier(
         delivery_pincode: destPincode,
         payment_mode: paymentMode === 'cod' ? 'COD' : 'PREPAID',
         weight: weightKg * 1000,
+        order_amount: codAmount,
       });
       if (res.is_serviceable) {
         return c.courier_id;

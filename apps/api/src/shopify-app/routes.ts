@@ -48,8 +48,10 @@ async function getDefaultWarehouse(sellerId: string) {
     name: string;
     contact_phone: string;
     address_line1: string;
+    city: string;
+    state: string;
   }>(
-    `SELECT id, pincode, name, contact_phone, address_line1
+    `SELECT id, pincode, name, contact_phone, address_line1, city, state
      FROM warehouses
      WHERE seller_id = $1 AND is_active = true
      ORDER BY is_default DESC, created_at ASC
@@ -163,8 +165,8 @@ shopifyAppRouter.post(
 
     // Resolve warehouse
     const resolvedWarehouse = dto.warehouse_id
-      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string }>(
-          `SELECT id, pincode, name, contact_phone, address_line1
+      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string; city: string; state: string }>(
+          `SELECT id, pincode, name, contact_phone, address_line1, city, state
            FROM warehouses WHERE id = $1 AND seller_id = $2 AND is_active = true`,
           [dto.warehouse_id, sellerId],
         )
@@ -289,12 +291,19 @@ shopifyAppRouter.put(
 
     const order = await queryOne<{
       id: string; mozopost_order_id: string; status: string; total_freight: string;
+      awb_number: string | null; courier_code: string | null;
     }>(
-      `SELECT id, mozopost_order_id, status, total_freight
-       FROM orders WHERE seller_id = $1 AND shopify_order_id = $2`,
+      `SELECT o.id, o.mozopost_order_id, o.status, o.total_freight, o.awb_number, c.code AS courier_code
+       FROM orders o LEFT JOIN couriers c ON c.id = o.courier_id
+       WHERE o.seller_id = $1 AND o.shopify_order_id = $2`,
       [sellerId, shopifyOrderId],
     );
     if (!order) throw new ApiError(404, `Order with Shopify ID "${shopifyOrderId}" not found in Mozopost.`);
+
+    if (dto.status === 'cancelled' && order.status === 'booked' && order.awb_number && order.courier_code) {
+      const cancelled = await getAdapter(order.courier_code).cancel(order.awb_number);
+      if (!cancelled) throw new ApiError(502, 'Courier rejected the cancellation; the order was not refunded.');
+    }
 
     const updatedFields: string[] = [];
 
@@ -451,8 +460,8 @@ shopifyAppRouter.post(
 
     // 4. Get warehouse for origin pincode
     const warehouse = order.warehouse_id
-      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string }>(
-          `SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`,
+      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string; city: string; state: string }>(
+          `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`,
           [order.warehouse_id],
         )
       : await getDefaultWarehouse(sellerId);
@@ -565,7 +574,13 @@ shopifyAppRouter.post(
       },
       originPincode, warehouseId: warehouse?.id, originName: warehouse?.name,
       originPhone: warehouse?.contact_phone, originAddress: warehouse?.address_line1,
-      package: { weight: billedWeight },
+      originCity: warehouse?.city, originState: warehouse?.state,
+      package: {
+        weight: billedWeight,
+        length: Number(order.length_cm) || undefined,
+        width: Number(order.width_cm) || undefined,
+        height: Number(order.height_cm) || undefined,
+      },
       payment_mode: order.payment_mode,
       cod_amount:   parseFloat(order.cod_amount || '0'),
       declared_value: parseFloat(order.declared_value || '0'),

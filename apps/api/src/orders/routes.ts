@@ -103,7 +103,7 @@ ordersRouter.post(
     });
 
     // Fetch warehouse details to get origin pincode
-    const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(`SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [dto.warehouse_id || null]);
+    const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(`SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`, [dto.warehouse_id || null]);
     const originPincode = warehouseRes?.pincode || '110001';
 
     // Resolve courier (manual or auto)
@@ -256,9 +256,20 @@ ordersRouter.post(
       originName: warehouseRes?.name,
       originPhone: warehouseRes?.contact_phone,
       originAddress: warehouseRes?.address_line1,
+      originCity: warehouseRes?.city,
+      originState: warehouseRes?.state,
       package: {
         weight: billedWeight,
+        length: dto.package.length,
+        width: dto.package.width,
+        height: dto.package.height,
       },
+      items: dto.items?.map((item: any) => ({
+        name: String(item.name || 'Item'),
+        sku: String(item.sku || ''),
+        quantity: Number(item.quantity || item.qty || 1),
+        price: Number(item.price || item.unit_price || 0),
+      })),
       payment_mode: dto.payment_mode,
       cod_amount: dto.cod_amount,
       declared_value: dto.declared_value,
@@ -326,8 +337,8 @@ ordersRouter.post(
           ? (order.length_cm * order.width_cm * order.height_cm) / 5000 : 0;
         const billedWeight = Math.max(parseFloat(order.dead_weight_kg || '0'), volWeight);
 
-        const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(
-          `SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [order.warehouse_id || null]
+        const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(
+          `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`, [order.warehouse_id || null]
         );
         const originPincode = warehouseRes?.pincode || '110001';
 
@@ -385,8 +396,13 @@ ordersRouter.post(
           originName: warehouseRes?.name,
           originPhone: warehouseRes?.contact_phone,
           originAddress: warehouseRes?.address_line1,
+          originCity: warehouseRes?.city,
+          originState: warehouseRes?.state,
           package: {
             weight: billedWeight,
+            length: Number(order.length_cm) || undefined,
+            width: Number(order.width_cm) || undefined,
+            height: Number(order.height_cm) || undefined,
           },
           payment_mode: order.payment_mode,
           cod_amount: parseFloat(order.cod_amount || '0'),
@@ -596,10 +612,20 @@ ordersRouter.patch(
   requireRole('seller'),
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
-    const order = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [req.params.id, sellerId]);
+    const order = await queryOne<any>(
+      `SELECT o.*, c.code AS courier_code
+       FROM orders o LEFT JOIN couriers c ON c.id = o.courier_id
+       WHERE o.id = $1 AND o.seller_id = $2`,
+      [req.params.id, sellerId],
+    );
     if (!order) throw new ApiError(404, 'Order not found');
     if (!['unprocessed', 'booked'].includes(order.status)) {
       throw new ApiError(422, `Cannot cancel order in status: ${order.status}`);
+    }
+
+    if (order.status === 'booked' && order.awb_number && order.courier_code) {
+      const cancelled = await getAdapter(order.courier_code).cancel(order.awb_number);
+      if (!cancelled) throw new ApiError(502, 'Courier rejected the cancellation; the order was not refunded');
     }
 
     await withTransaction(async (client) => {
