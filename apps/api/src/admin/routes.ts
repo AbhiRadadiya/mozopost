@@ -386,6 +386,27 @@ superAdminRouter.patch(
   }),
 );
 
+superAdminRouter.post(
+  '/couriers',
+  ah(async (req, res) => {
+    const { name, code } = req.body;
+    if (!name || !code) throw new ApiError(400, 'Name and code are required');
+    const row = await queryOne(
+      `INSERT INTO couriers (name, code, is_mock, priority) VALUES ($1, $2, false, 50) RETURNING *`,
+      [name, code]
+    );
+    res.status(201).json({ courier: row });
+  })
+);
+
+superAdminRouter.delete(
+  '/couriers/:id',
+  ah(async (req, res) => {
+    await query(`DELETE FROM couriers WHERE id = $1`, [req.params.id]);
+    res.json({ message: 'Courier deleted' });
+  })
+);
+
 // ── DASHBOARD ANALYTICS ──────────────────────────────────────
 adminRouter.get(
   '/analytics/charts',

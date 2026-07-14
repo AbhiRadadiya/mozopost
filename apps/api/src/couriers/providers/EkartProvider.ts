@@ -1,113 +1,308 @@
-import { 
-  CourierProvider, 
-  ServiceabilityRequest, 
-  ServiceabilityResponse, 
-  ShipmentResponse, 
-  UnifiedOrderData, 
-  TrackResponse 
+import axios from 'axios';
+import {
+  CourierProvider,
+  ServiceabilityRequest,
+  ServiceabilityResponse,
+  ShipmentResponse,
+  UnifiedOrderData,
+  TrackResponse,
+  Address,
 } from '../core/CourierProvider';
+import { env } from '../../config/env';
 
 /**
- * Ekart Logistics Adapter
- * Implements the Unified CourierProvider Interface using Ekart's API Schema.
- * NOTE: Currently using a MOCK implementation as per approval.
+ * Ekart (Elite) Logistics Adapter
+ * Implements the unified CourierProvider interface against Ekart's Elite API
+ * (app.elite.ekartlogistics.in), per OpenAPI spec v3.8.9.
+ *
+ * Auth: POST /integrations/v2/auth/token/{client_id} with { username, password }
+ * returns { access_token, expires_in }. Token is cached and refreshed on expiry.
  */
+
+const EKART_STATUS_MAP: Record<string, string> = {
+  'Order Placed': 'booked',
+  'Pickup Pending': 'booked',
+  'Pickup Scheduled': 'booked',
+  'Out for Pickup': 'picked',
+  'Picked Up': 'picked',
+  'In Transit': 'in_transit',
+  'Out for Delivery': 'out_for_delivery',
+  Delivered: 'delivered',
+  Undelivered: 'exception',
+  'Not Picked': 'exception',
+  'Shipment Delayed': 'exception',
+  'Not Serviceable': 'exception',
+  Cancelled: 'cancelled',
+  'Seller Cancelled': 'cancelled',
+  'Pickup Cancelled': 'cancelled',
+  'RTO Requested': 'rto',
+  'Seller RTO Requested': 'rto',
+  'RTO In Transit': 'rto_in_transit',
+  'RTO Out for Delivery': 'rto_in_transit',
+  'RTO Delivered': 'rto_delivered',
+  'RTO Failed': 'exception',
+  Lost: 'exception',
+  Damaged: 'exception',
+};
+
+function mapStatus(s: string): string {
+  return EKART_STATUS_MAP[s] || (s ? s.toLowerCase().replace(/\s+/g, '_') : 'unknown');
+}
+
 export class EkartProvider implements CourierProvider {
   public readonly providerCode = 'EKART';
 
-  // In a real implementation, you would inject API credentials (Merchant Code, API Key) via constructor or env.
-  constructor(private apiKey: string = 'MOCK_KEY', private merchantCode: string = 'MOCK_MERCHANT') {}
+  private baseUrl: string;
+  private clientId: string;
+  private username: string;
+  private password: string;
+
+  private token: string | null = null;
+  private tokenExpiry = 0;
+
+  constructor() {
+    const c = env.COURIERS.ekart as any;
+    this.baseUrl = c.baseUrl || 'https://app.elite.ekartlogistics.in';
+    this.clientId = c.clientId || '';
+    this.username = c.username || '';
+    this.password = c.password || '';
+  }
+
+  private async getToken(force = false): Promise<string> {
+    const now = Date.now();
+    if (!force && this.token && now < this.tokenExpiry) return this.token;
+
+    const res = await axios.post(
+      `${this.baseUrl}/integrations/v2/auth/token/${this.clientId}`,
+      { username: this.username, password: this.password },
+      { headers: { 'Content-Type': 'application/json' }, timeout: 15000 },
+    );
+
+    const token = res.data?.access_token;
+    if (!token) throw new Error('Ekart auth failed: no access_token in response');
+    const expiresIn = Number(res.data?.expires_in) || 3600;
+    this.token = token;
+    this.tokenExpiry = now + (expiresIn - 60) * 1000;
+    return token;
+  }
+
+  private async authed<T = any>(
+    method: 'get' | 'post' | 'put' | 'delete',
+    path: string,
+    opts: { body?: any; params?: any; responseType?: any } = {},
+  ): Promise<T> {
+    const call = async () => {
+      const token = await this.getToken();
+      return axios.request<T>({
+        method,
+        url: `${this.baseUrl}${path}`,
+        data: opts.body,
+        params: opts.params,
+        responseType: opts.responseType,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        timeout: 20000,
+      });
+    };
+    try {
+      return (await call()).data;
+    } catch (err: any) {
+      if (err.response?.status === 401) {
+        await this.getToken(true);
+        return (await call()).data;
+      }
+      throw err;
+    }
+  }
 
   async checkServiceability(req: ServiceabilityRequest): Promise<ServiceabilityResponse> {
-    // MOCK IMPLEMENTATION
-    // Ekart Serviceability API typically accepts pin codes and returns serviceability flags.
-    console.log(`[EKART] Checking serviceability for ${req.pickup_pincode} to ${req.delivery_pincode}`);
-    
-    // Simulate API delay
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    // Mock logic: randomly reject pincodes ending in '000'
-    if (req.delivery_pincode.endsWith('000')) {
-      return {
-        is_serviceable: false,
-        error_message: 'Pincode not serviceable by Ekart',
-      };
+    try {
+      const data = await this.authed('get', `/api/v2/serviceability/${req.delivery_pincode}`);
+      console.log("data", data);
+      const ok = data?.status === true || data?.status === 'Serviceable' || !!data?.details;
+      if (!ok) return { is_serviceable: false, error_message: data?.remark || 'Pincode not serviceable' };
+      return { is_serviceable: true, estimated_delivery_days: 3 };
+    } catch (err: any) {
+      console.error('[EKART] Serviceability failed:', err.message);
+      return { is_serviceable: false, error_message: err.response?.data?.message || err.message };
     }
-
-    return {
-      is_serviceable: true,
-      estimated_delivery_days: 3,
-    };
   }
 
   async createShipment(order: UnifiedOrderData): Promise<ShipmentResponse> {
-    // MOCK IMPLEMENTATION
-    // Here we would map `UnifiedOrderData` into Ekart's specific JSON structure.
-    console.log(`[EKART] Creating shipment for order ${order.order_id}`);
-    
-    const ekartPayload = {
-      client_reference_id: order.order_id,
-      services: [
-        {
-          service_code: 'standard', // or 'express'
-          payment_type: order.payment_mode,
-          collectable_amount: order.cod_amount,
-          declared_value: order.total_value,
-        }
-      ],
-      shipper: {
-        name: order.pickup_address.name,
-        contact_number: order.pickup_address.phone,
-        address_line_1: order.pickup_address.address_line1,
-        city: order.pickup_address.city,
-        pincode: order.pickup_address.pincode,
-      },
-      consignee: {
-        name: order.delivery_address.name,
-        contact_number: order.delivery_address.phone,
-        address_line_1: order.delivery_address.address_line1,
-        city: order.delivery_address.city,
-        pincode: order.delivery_address.pincode,
-      },
-      shipment: {
-        weight: order.dimensions.weight / 1000, // Ekart might expect KG
+    try {
+      const isCod = order.payment_mode === 'COD';
+      const isReverse = (order as any).is_reverse === true;
+
+      const loc = (a: Address, type = 'Work') => ({
+        location_type: type,
+        address: a.address_line1 + (a.address_line2 ? `, ${a.address_line2}` : ''),
+        city: a.city,
+        state: a.state,
+        country: a.country || 'India',
+        name: a.name,
+        phone: Number(String(a.phone).replace(/\D/g, '').slice(-10)) || 0,
+        pin: Number(a.pincode) || 0,
+      });
+
+      const taxable = +(order.total_value / 1.18).toFixed(2);
+      const taxValue = +(order.total_value - taxable).toFixed(2);
+
+      const body: any = {
+        seller_name: order.pickup_address.name,
+        seller_address: order.pickup_address.address_line1,
+        seller_gst_tin: (order as any).seller_gst_tin || '',
+        consignee_gst_amount: 0,
+        order_number: order.order_id,
+        invoice_number: (order as any).invoice_number || `INV-${order.order_id}`,
+        invoice_date: (order as any).invoice_date || new Date().toISOString().slice(0, 10),
+        consignee_name: order.delivery_address.name,
+        consignee_alternate_phone: order.delivery_address.phone,
+        products_desc: (order.items || []).map((i) => i.name).join(', ').slice(0, 200) || 'Order',
+        payment_mode: isReverse ? 'Pickup' : isCod ? 'COD' : 'Prepaid',
+        category_of_goods: (order as any).category_of_goods || 'General',
+        hsn_code: (order.items?.[0] as any)?.hsn_code || '',
+        total_amount: order.total_value,
+        tax_value: taxValue,
+        taxable_amount: taxable,
+        commodity_value: String(taxable),
+        cod_amount: isCod ? order.cod_amount : 0,
+        quantity: order.items?.length || 1,
+        weight: order.dimensions.weight,
         length: order.dimensions.length,
-        breadth: order.dimensions.width,
         height: order.dimensions.height,
+        width: order.dimensions.width,
+        return_reason: isReverse ? (order as any).return_reason || 'Customer return' : '',
+        drop_location: loc(order.delivery_address, 'Home'),
+        pickup_location: loc(order.pickup_address, 'Work'),
+        return_location: loc(order.pickup_address, 'Work'),
+        items: order.items?.map((i) => ({ name: i.name, sku: i.sku, quantity: i.quantity, price: i.price })) || [],
+      };
+
+      const data = await this.authed('put', '/api/v1/package/create', { body });
+
+      const awb = data?.tracking_id || data?.wbn || data?.id || data?.data?.tracking_id;
+      if (awb) {
+        return {
+          success: true,
+          awb_number: String(awb),
+          courier_order_id: order.order_id,
+          label_url: `${this.baseUrl}/api/v1/package/label`,
+        };
       }
-    };
-
-    console.log(`[EKART] Payload mapped successfully:`, ekartPayload);
-
-    // Simulate API delay
-    await new Promise(resolve => setTimeout(resolve, 800));
-
-    // Generate mock AWB
-    const mockAwb = `FMPC${Math.floor(Math.random() * 10000000000).toString().padStart(10, '0')}`;
-
-    return {
-      success: true,
-      awb_number: mockAwb,
-      courier_order_id: `EK_${order.order_id}`,
-      label_url: `https://mock.ekart.com/label/${mockAwb}.pdf`
-    };
+      return { success: false, error_message: data?.message || data?.description || 'Ekart booking failed' };
+    } catch (err: any) {
+      const msg = err.response?.data?.message || err.response?.data?.description || err.message;
+      console.error('[EKART] Create shipment failed:', msg);
+      return { success: false, error_message: msg };
+    }
   }
 
   async trackShipment(awb: string): Promise<TrackResponse> {
-    // MOCK IMPLEMENTATION
-    console.log(`[EKART] Tracking AWB ${awb}`);
-    return {
+    try {
+      const data = await this.authed('get', `/api/v1/track/${awb}`);
+      const track = data?.track;
+      if (!track) throw new Error('No tracking data');
+      return {
+        awb_number: awb,
+        current_status: mapStatus(track.status),
+        raw_status: track.desc || track.status || 'unknown',
+        location: track.location || '',
+        timestamp: track.ctime ? new Date(track.ctime).toISOString() : new Date().toISOString(),
+      };
+    } catch (err: any) {
+      console.error('[EKART] Tracking failed:', err.message);
+      return { awb_number: awb, current_status: 'unknown', raw_status: 'unknown', timestamp: new Date().toISOString() };
+    }
+  }
+
+  async trackHistory(awb: string): Promise<{ status: string; ndrStatus?: string; attempts?: number; ndrActions?: string[]; scans: TrackResponse[] }> {
+    const data = await this.authed('get', `/api/v1/track/${awb}`);
+    const track = data?.track || {};
+    const scans = (track.details || []).map((d: any) => ({
       awb_number: awb,
-      current_status: 'IN_TRANSIT',
-      raw_status: 'Out_of_Hub',
-      location: 'Delhi',
-      timestamp: new Date().toISOString()
-    };
+      current_status: mapStatus(d.status),
+      raw_status: d.desc || d.status || '',
+      location: d.location || '',
+      timestamp: d.ctime ? new Date(d.ctime).toISOString() : '',
+    }));
+    return { status: mapStatus(track.status), ndrStatus: track.ndrStatus, attempts: track.attempts, ndrActions: track.ndrActions, scans };
   }
 
   async cancelShipment(awb: string): Promise<boolean> {
-    // MOCK IMPLEMENTATION
-    console.log(`[EKART] Cancelling AWB ${awb}`);
-    return true;
+    try {
+      const data = await this.authed('delete', '/api/v1/package/cancel', { params: { tracking_id: awb } });
+      return data?.status === true || data?.success === true || data?.statusCode === 200;
+    } catch (err: any) {
+      console.error('[EKART] Cancel failed:', err.message);
+      return false;
+    }
+  }
+
+  async submitNdrAction(
+    awb: string,
+    action: 'Re-Attempt' | 'RTO',
+    opts: { date?: number; phone?: string; address?: string } = {},
+  ): Promise<{ success: boolean; message?: string }> {
+    try {
+      const body: any = { wbn: awb, action };
+      if (action === 'Re-Attempt') {
+        body.date = opts.date ?? Date.now() + 24 * 60 * 60 * 1000;
+        if (opts.phone) body.phone = opts.phone;
+        if (opts.address) body.address = opts.address;
+      }
+      const data = await this.authed('post', '/api/v2/package/ndr', { body });
+      return { success: data?.status === true || data?.statusCode === 200 || !!data?.success, message: data?.message };
+    } catch (err: any) {
+      console.error('[EKART] NDR action failed:', err.message);
+      return { success: false, message: err.response?.data?.message || err.message };
+    }
+  }
+
+  async getLabel(awbs: string[]): Promise<Buffer | null> {
+    try {
+      const data = await this.authed<ArrayBuffer>('post', '/api/v1/package/label', {
+        body: { ids: awbs.slice(0, 100) },
+        responseType: 'arraybuffer',
+      });
+      return Buffer.from(data);
+    } catch (err: any) {
+      console.error('[EKART] Label download failed:', err.message);
+      return null;
+    }
+  }
+
+  async getEstimate(
+    pickupPincode: string,
+    dropPincode: string,
+    grams: number,
+    invoiceAmount: number,
+    isCod: boolean,
+    dims?: { length: number; height: number; width: number },
+  ): Promise<{ total: number; shippingCharge: number; codCharge: number; billingWeight: number; zone: string } | null> {
+    try {
+      const data = await this.authed('post', '/data/pricing/estimate', {
+        body: {
+          pickupPincode,
+          dropPincode,
+          invoiceAmount,
+          weight: grams,
+          length: dims?.length ?? 10,
+          height: dims?.height ?? 10,
+          width: dims?.width ?? 10,
+          serviceType: 'Forward',
+          codAmount: isCod ? invoiceAmount : 0,
+        },
+      });
+      const r = Array.isArray(data) ? data[0] : data;
+      return {
+        total: r?.total ?? 0,
+        shippingCharge: r?.shippingCharge ?? 0,
+        codCharge: r?.codCharge ?? 0,
+        billingWeight: r?.billingWeight ?? 0,
+        zone: r?.zone ?? '',
+      };
+    } catch (err: any) {
+      console.error('[EKART] Estimate failed:', err.message);
+      return null;
+    }
   }
 }

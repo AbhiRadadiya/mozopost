@@ -205,6 +205,103 @@ function ShipModal({
 }
 
 /* ─────────────────────────────────────────────────────────
+   Cancel Shipment Modal
+   ───────────────────────────────────────────────────────── */
+function CancelShipModal({
+  open, orderIds, onClose, onSuccess
+}: {
+  open: boolean; orderIds: string[]; onClose: () => void; onSuccess: () => void;
+}) {
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  async function handleCancel() {
+    setError(''); setSubmitting(true);
+    try {
+      const { data } = await api.post('/orders/bulk-cancel', { orderIds });
+      
+      const successful = data.results.filter((r: any) => r.success).length;
+      const failed = data.results.length - successful;
+      
+      if (failed > 0) {
+        const failedMessages = data.results
+          .filter((r: any) => !r.success)
+          .map((r: any) => r.message)
+          .join(' | ');
+        setError(`${successful} cancelled, ${failed} failed: ${failedMessages}`);
+      } else {
+        setSuccess(`Successfully cancelled ${successful} shipment(s) and refunded wallet!`);
+        setTimeout(() => { onSuccess(); onClose(); setSuccess(''); }, 1800);
+      }
+    } catch (err) { setError(apiErrorMessage(err)); }
+    finally { setSubmitting(false); }
+  }
+
+  if (!open) return null;
+
+  return (
+      <Modal
+        title="Confirm Shipment Cancellation"
+        isOpen={open}
+        onClose={onClose}
+        width="450px"
+        customHeader={
+          <div className="flex items-center justify-between px-6 py-4 border-b border-[#EADFC8]">
+            <div>
+              <h2 className="text-base font-bold text-[#2F3A22]">Cancel Shipment</h2>
+              <p className="text-xs text-[#8A9270] mt-0.5">
+                {orderIds.length} order{orderIds.length > 1 ? 's' : ''} selected
+              </p>
+            </div>
+            <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8A9270] hover:bg-[#FFF8EC] hover:text-[#546B41] transition-colors">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </div>
+        }
+        bodyClassName="p-0"
+      >
+        <div className="p-6">
+          <p className="text-[14px] text-[#4A553C] mb-6">
+            Are you sure you want to cancel <strong>{orderIds.length}</strong> shipment{orderIds.length > 1 ? 's' : ''}? 
+            The courier will be notified to cancel the pickup, and the freight charges will be immediately refunded to your wallet.
+          </p>
+
+          {error && (
+            <div className="flex items-start gap-3 p-4 mb-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B]">
+              <svg className="shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+              {error}
+            </div>
+          )}
+          {success && (
+            <div className="flex items-center gap-3 p-4 mb-4 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-sm font-medium text-[#065F46]">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
+              {success}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex gap-3 px-6 py-4 border-t border-[#EADFC8] bg-[#FFF8EC] rounded-b-[16px]">
+          <button onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-[#E2D4B8] bg-white text-sm font-semibold text-[#6B7556] hover:bg-[#F9FAFC] transition-colors">
+            Close
+          </button>
+          <button
+            onClick={handleCancel}
+            disabled={submitting}
+            className="flex-1 py-2.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-semibold text-[#991B1B] hover:bg-[#FEE2E2] transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            {submitting ? (
+              <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
+            ) : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6 6 18M6 6l12 12" /></svg>}
+            {submitting ? 'Cancelling...' : 'Confirm Cancel'}
+          </button>
+        </div>
+      </Modal>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────
    Add Order Drawer
    ───────────────────────────────────────────────────────── */
 function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
@@ -443,6 +540,7 @@ export default function OrdersPage() {
   const [couriers, setCouriers] = useState<Courier[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [shipModal, setShipModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
+  const [cancelModal, setCancelModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
 
   useEffect(() => {
@@ -484,12 +582,22 @@ export default function OrdersPage() {
     return o && PRE_SHIP_STATUSES.has(o.status);
   });
 
+  /* Which selected orders are cancelable (booked) */
+  const cancelableSelected = selected.filter(id => {
+    const o = orders.find(x => x.id === id);
+    return o && o.status === 'booked';
+  });
+
   function openBulkShip() {
     if (shippableSelected.length === 0) return;
     setShipModal({ open: true, ids: shippableSelected });
   }
   function openSingleShip(id: string) {
     setShipModal({ open: true, ids: [id] });
+  }
+  function openBulkCancel() {
+    if (cancelableSelected.length === 0) return;
+    setCancelModal({ open: true, ids: cancelableSelected });
   }
 
   return (
@@ -500,6 +608,12 @@ export default function OrdersPage() {
         onClose={() => setShipModal({ open: false, ids: [] })}
         onSuccess={() => { load(); setSelected([]); }}
         couriers={couriers}
+      />
+      <CancelShipModal
+        open={cancelModal.open}
+        orderIds={cancelModal.ids}
+        onClose={() => setCancelModal({ open: false, ids: [] })}
+        onSuccess={() => { load(); setSelected([]); }}
       />
       <AddOrderDrawer
         open={drawerOpen}
@@ -619,6 +733,14 @@ export default function OrdersPage() {
                   className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#546B41] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                 >
                   ✓ Confirm Ship ({shippableSelected.length})
+                </button>
+              )}
+              {cancelableSelected.length > 0 && (
+                <button
+                  onClick={openBulkCancel}
+                  className="bg-white border border-[#E2D4B8] hover:border-[#991B1B] text-[#991B1B] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  ✕ Cancel Shipments ({cancelableSelected.length})
                 </button>
               )}
               <button

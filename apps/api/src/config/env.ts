@@ -49,10 +49,10 @@ export const env = {
 
   // Couriers — presence of these flags whether each adapter runs live or mock
   COURIERS: {
-    delhivery: { apiKey: process.env.DELHIVERY_API_KEY || '', baseUrl: process.env.DELHIVERY_BASE_URL || 'https://track.delhivery.com' },
+    delhivery: { apiKey: process.env.DELHIVERY_API_KEY || '', baseUrl: process.env.DELHIVERY_BASE_URL || 'https://track.delhivery.com', clientName: process.env.DELHIVERY_CLIENT_NAME || '' },
     bluedart: { loginId: process.env.BLUEDART_LOGIN_ID || '', licenseKey: process.env.BLUEDART_LICENSE_KEY || '' },
     dtdc: { apiKey: process.env.DTDC_API_KEY || '', customerCode: process.env.DTDC_CUSTOMER_CODE || '' },
-    ekart: { apiKey: process.env.EKART_API_KEY || '', merchantId: process.env.EKART_MERCHANT_ID || '' },
+    ekart: { clientId: process.env.EKART_CLIENT_ID || '', username: process.env.EKART_USERNAME || '', password: process.env.EKART_PASSWORD || '', baseUrl: process.env.EKART_BASE_URL || 'https://app.elite.ekartlogistics.in' },
     shadowfax: { apiKey: process.env.SHADOWFAX_API_KEY || '' },
     xpressbees: { email: process.env.XPRESSBEES_EMAIL || '', password: process.env.XPRESSBEES_PASSWORD || '' },
     ecomexpress: { username: process.env.ECOMEXPRESS_USERNAME || '', password: process.env.ECOMEXPRESS_PASSWORD || '' },

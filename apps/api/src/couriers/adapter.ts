@@ -29,6 +29,7 @@ export interface BookingInput {
   payment_mode: 'prepaid' | 'cod';
   cod_amount: number;
   declared_value: number;
+  items?: Array<{ name: string; sku: string; quantity: number; price: number }>;
 }
 
 export interface BookingResult {
@@ -36,6 +37,7 @@ export interface BookingResult {
   awbNumber?: string;
   error?: string;
   mock: boolean;
+  labelUrl?: string;
 }
 
 export interface TrackingEvent {
@@ -66,12 +68,13 @@ export class CourierAdapter {
   constructor(private code: string) {}
 
   async book(input: BookingInput): Promise<BookingResult> {
-    if (this.code.toLowerCase() === 'ekart' || this.code.toLowerCase() === 'delhivery') {
+    const lc = this.code.toLowerCase();
+    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
         const unifiedOrder: UnifiedOrderData = {
-          order_id: input.orderId,
+          order_id: input.mozopostOrderId || input.orderId,
           payment_mode: input.payment_mode === 'cod' ? 'COD' : 'PREPAID',
           cod_amount: input.cod_amount,
           total_value: input.declared_value,
@@ -86,13 +89,17 @@ export class CourierAdapter {
             country: 'India' 
           },
           delivery_address: { name: input.customer.name, phone: input.customer.phone, address_line1: input.shipping_address.address_line_1, city: input.shipping_address.city, state: input.shipping_address.state, pincode: input.shipping_address.postal_code, country: 'India' },
-          items: []
+          items: input.items && input.items.length 
+            ? input.items 
+            : [{ name: `Order ${input.mozopostOrderId || input.orderId}`, sku: 'SKU001', quantity: 1, price: input.declared_value }]
         };
         const result = await provider.createShipment(unifiedOrder);
-        const isMock = this.code.toLowerCase() === 'ekart'; 
-        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, mock: isMock };
+        // Ekart, Delhivery, and XpressBees are now live integrations via their unified providers
+        // We will no longer force Ekart as mock.
+        const isMock = false; 
+        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, mock: isMock, labelUrl: result.label_url };
       } catch (err: any) {
-        return { success: false, error: err.message, mock: this.code.toLowerCase() === 'ekart' };
+        return { success: false, error: err.message, mock: false };
       }
     }
 
@@ -108,12 +115,13 @@ export class CourierAdapter {
   }
 
   async track(awbNumber: string): Promise<TrackingResult> {
-    if (this.code.toLowerCase() === 'ekart' || this.code.toLowerCase() === 'delhivery') {
+    const lc = this.code.toLowerCase();
+    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
         const trackRes = await provider.trackShipment(awbNumber);
-        const isMock = this.code.toLowerCase() === 'ekart';
+        const isMock = false;
         return {
           awbNumber,
           currentStatus: trackRes.current_status,
@@ -121,7 +129,7 @@ export class CourierAdapter {
           mock: isMock
         };
       } catch (err) {
-        return { awbNumber, currentStatus: 'unknown', events: [], mock: this.code.toLowerCase() === 'ekart' };
+        return { awbNumber, currentStatus: 'unknown', events: [], mock: false };
       }
     }
 
@@ -159,8 +167,6 @@ export class CourierAdapter {
   // ── LIVE IMPLEMENTATIONS (fill in once you have courier API access) ─
   private async bookLive(input: BookingInput): Promise<BookingResult> {
     switch (this.code) {
-      case 'delhivery':
-        return this.bookDelhivery(input);
       // Add real implementations for other couriers here following the
       // same pattern once you have their API documentation + test creds.
       default:
@@ -172,64 +178,9 @@ export class CourierAdapter {
 
   private async trackLive(awbNumber: string): Promise<TrackingResult> {
     switch (this.code) {
-      case 'delhivery':
-        return this.trackDelhivery(awbNumber);
       default:
         return this.trackMock(awbNumber);
     }
-  }
-
-  // ── Delhivery reference implementation ──────────────────────────────
-  // Docs: https://www.delhivery.com/business/api
-  private async bookDelhivery(input: BookingInput): Promise<BookingResult> {
-    const { apiKey, baseUrl } = env.COURIERS.delhivery;
-    const payload = {
-      format: 'json',
-      data: JSON.stringify({
-        shipments: [
-          {
-            name: input.customer.name,
-            add: input.shipping_address.address_line_1,
-            city: input.shipping_address.city,
-            state: input.shipping_address.state,
-            pin: input.shipping_address.postal_code,
-            phone: input.customer.phone,
-            order: input.mozopostOrderId,
-            payment_mode: input.payment_mode === 'cod' ? 'COD' : 'Prepaid',
-            cod_amount: input.cod_amount || 0,
-            total_amount: input.declared_value || 0,
-            weight: Math.round(input.package.weight * 1000),
-          },
-        ],
-        pickup_location: { name: 'Primary' },
-      }),
-    };
-    const res = await axios.post(`${baseUrl}/api/cmu/create.json`, payload, {
-      headers: { Authorization: `Token ${apiKey}`, 'Content-Type': 'application/json' },
-      timeout: 15000,
-    });
-    const pkg = res.data?.packages?.[0];
-    if (!pkg || pkg.error) {
-      return { success: false, error: pkg?.error || 'Delhivery booking failed', mock: false };
-    }
-    return { success: true, awbNumber: pkg.waybill, mock: false };
-  }
-
-  private async trackDelhivery(awbNumber: string): Promise<TrackingResult> {
-    const { apiKey, baseUrl } = env.COURIERS.delhivery;
-    const res = await axios.get(`${baseUrl}/api/v1/packages/json/?waybill=${awbNumber}&verbose=1`, {
-      headers: { Authorization: `Token ${apiKey}` },
-      timeout: 15000,
-    });
-    const shipment = res.data?.ShipmentData?.[0]?.Shipment;
-    if (!shipment) return { awbNumber, currentStatus: 'unknown', events: [], mock: false };
-    const events: TrackingEvent[] = (shipment.Scans || []).map((s: any) => ({
-      status: s.ScanDetail.ScanType,
-      location: s.ScanDetail.ScannedLocation,
-      description: s.ScanDetail.Instructions,
-      timestamp: new Date(s.ScanDetail.ScanDateTime),
-    }));
-    return { awbNumber, currentStatus: shipment.Status?.Status || 'unknown', events, mock: false };
   }
 }
 

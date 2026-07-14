@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/store/auth";
 import { AddMoneyModal } from "@/components/AddMoneyModal";
+import { api } from "@/lib/api";
 
 /* ── Nav Structure ───────────────────────────────────────── */
 const NAV_GROUPS = [
@@ -142,10 +143,28 @@ export default function DashboardLayout({
   const { user, loading, fetchMe, logout } = useAuthStore();
   const [collapsed, setCollapsed] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [apiWalletBalance, setApiWalletBalance] = useState<number | null>(null);
 
   useEffect(() => {
     fetchMe();
   }, [fetchMe]);
+
+  useEffect(() => {
+    async function fetchWallet() {
+      try {
+        const { data } = await api.get("/wallet");
+        if (data?.wallet?.balance) {
+          setApiWalletBalance(parseFloat(data.wallet.balance));
+        }
+      } catch(err) {
+        console.error("Failed to fetch wallet", err);
+      }
+    }
+    if (user && !loading) {
+      fetchWallet();
+    }
+  }, [user, loading]);
+
   useEffect(() => {
     if (!loading && !user) router.replace("/login");
     if (!loading && user && user.role !== "seller")
@@ -341,8 +360,8 @@ export default function DashboardLayout({
               className="flex items-center gap-3 bg-[#F1E3D9] border border-[#D4A895] rounded-[8px] pl-4 pr-1.5 py-1.5 hover:bg-[#E8D4C8] transition-colors cursor-pointer"
             >
               <span className="font-mono-nb font-medium text-sm text-[#AE5A3E] tracking-tight">
-                ₹ {user.walletBalance! < 0 ? "-" : ""}
-                {Math.abs(user.walletBalance ?? 0).toLocaleString("en-IN")}
+                ₹ {((apiWalletBalance ?? user.walletBalance) || 0) < 0 ? "-" : ""}
+                {Math.abs((apiWalletBalance ?? user.walletBalance) || 0).toLocaleString("en-IN")}
               </span>
               <span className="w-7 h-7 rounded-[6px] bg-[#AE5A3E] text-white flex items-center justify-center text-lg font-medium leading-none pb-0.5">
                 +

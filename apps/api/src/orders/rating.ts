@@ -147,7 +147,7 @@ export async function autoAllocateCourier(
 
   rates.sort((a, b) => {
     if (b.priority !== a.priority) {
-      return b.priority - a.priority; // Highest priority first
+      return a.priority - b.priority; // Lowest number first (e.g., Priority 1 beats Priority 8)
     }
     return a.totalFreight - b.totalFreight; // Cheapest first if priorities match
   });

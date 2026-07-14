@@ -6,6 +6,7 @@ import { calculateRate, autoAllocateCourier } from './rating';
 import { runFraudCheck } from '../fraud/engine';
 import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
+import { CourierFactory } from '../couriers/core/CourierFactory';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -274,10 +275,25 @@ ordersRouter.post(
       // Non-blocking: push fulfillment back to Shopify if this order came from Shopify
       pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
         .catch(err => console.error('[orders] Shopify fulfillment push failed:', err));
+    } else {
+      // Revert if booking failed (refund)
+      await withTransaction(async (client) => {
+        await client.query(`UPDATE orders SET status = 'unprocessed', courier_id = NULL WHERE id = $1`, [order.id]);
+        const w2 = await client.query(`SELECT balance FROM wallets WHERE seller_id = $1`, [sellerId]);
+        const currBal = parseFloat(w2.rows[0].balance);
+        const refBalAfter = currBal + rate.totalFreight;
+        await client.query(`UPDATE wallets SET balance = $1 WHERE seller_id = $2`, [refBalAfter, sellerId]);
+        await client.query(
+          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
+           VALUES ((SELECT id FROM wallets WHERE seller_id = $1),'credit',$2,$3,$4,$5,$6)`,
+          [sellerId, rate.totalFreight, currBal, refBalAfter, order.id, `Refund: Booking failed for ${order.mozopost_order_id}`],
+        );
+      });
+      throw new ApiError(400, booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking');
     }
 
     res.status(201).json({
-      order: { ...order, awb_number: booking.awbNumber, status: booking.success ? 'booked' : 'unprocessed' },
+      order: { ...order, awb_number: booking.awbNumber, status: 'booked' },
       fraud,
       courierMock: booking.mock,
     });
@@ -391,7 +407,7 @@ ordersRouter.post(
               [wallet.id, rate.totalFreight, currBal, refBalAfter, order.id, `Refund: Bulk booking failed for ${order.mozopost_order_id}`],
             );
           });
-          results.push({ orderId, success: false, message: booking.error || 'Courier API rejected booking' });
+          results.push({ orderId, success: false, message: booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking' });
         } else {
           await query(`UPDATE orders SET status = 'booked', awb_number = $1 WHERE id = $2`, [booking.awbNumber, order.id]);
 
@@ -406,6 +422,85 @@ ordersRouter.post(
       }
     }
     
+    res.json({ results });
+  })
+);
+
+ordersRouter.post(
+  '/bulk-cancel',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const { orderIds } = req.body;
+    if (!Array.isArray(orderIds) || !orderIds.length) {
+      throw new ApiError(400, 'orderIds array is required');
+    }
+
+    const results: { orderId: string; success: boolean; message: string }[] = [];
+
+    for (const orderId of orderIds) {
+      try {
+        const order = await queryOne<{
+          id: string; status: string; total_freight: string; awb_number: string; courier_id: string; mozopost_order_id: string;
+        }>(
+          `SELECT id, status, total_freight, awb_number, courier_id, mozopost_order_id 
+           FROM orders WHERE id = $1 AND seller_id = $2`,
+          [orderId, sellerId]
+        );
+
+        if (!order) {
+          results.push({ orderId, success: false, message: 'Order not found' });
+          continue;
+        }
+
+        if (order.status !== 'booked') {
+          results.push({ orderId, success: false, message: 'Only booked orders can be cancelled' });
+          continue;
+        }
+
+        if (order.courier_id && order.awb_number) {
+          const courier = await queryOne<{ code: string }>(`SELECT code FROM couriers WHERE id = $1`, [order.courier_id]);
+          if (courier) {
+            const provider = CourierFactory.getProvider(courier.code);
+            const cancelSuccess = await provider.cancelShipment(order.awb_number);
+            if (!cancelSuccess) {
+               results.push({ orderId, success: false, message: 'Courier partner rejected cancellation' });
+               continue;
+            }
+          }
+        }
+
+        const freightAmount = parseFloat(order.total_freight || '0');
+
+        await withTransaction(async (client) => {
+          await client.query(
+            `UPDATE orders SET status = 'unprocessed', awb_number = NULL, courier_id = NULL WHERE id = $1`,
+            [order.id]
+          );
+
+          if (freightAmount > 0) {
+            const walletRes = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
+            if (walletRes.rows.length > 0) {
+              const wallet = walletRes.rows[0];
+              const currBal = parseFloat(wallet.balance);
+              const refBalAfter = currBal + freightAmount;
+              await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [refBalAfter, wallet.id]);
+              
+              await client.query(
+                `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
+                 VALUES ($1,'credit',$2,$3,$4,$5,$6)`,
+                [wallet.id, freightAmount, currBal, refBalAfter, order.id, `Refund: Shipment cancelled for ${order.mozopost_order_id}`]
+              );
+            }
+          }
+        });
+
+        results.push({ orderId, success: true, message: 'Shipment cancelled and wallet refunded' });
+      } catch (err: any) {
+        results.push({ orderId, success: false, message: err.message || 'Internal error cancelling shipment' });
+      }
+    }
+
     res.json({ results });
   })
 );

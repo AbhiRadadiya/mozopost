@@ -48,20 +48,9 @@ export default function ProfilePage() {
   const [bankIfsc, setBankIfsc] = useState("");
 
   // TPL Priorities state
-  const [tplList, setTplList] = useState([
-    { id: 1, name: "EKART" },
-    { id: 2, name: "SHADOWFAX" },
-    { id: 3, name: "XPRESSBEES" },
-    { id: 4, name: "DELHIVERY" },
-  ]);
-
-  const [returnTplList, setReturnTplList] = useState([
-    { id: 101, name: "DELHIVERY RETURN" },
-    { id: 102, name: "EKART RETURN" },
-  ]);
+  const [tplList, setTplList] = useState<{ id: string, name: string }[]>([]);
 
   const [draggedItemIndex, setDraggedItemIndex] = useState<number | null>(null);
-  const [draggedReturnIndex, setDraggedReturnIndex] = useState<number | null>(null);
 
   // Warehouse Addresses state
   const [addresses, setAddresses] = useState<any[]>([]);
@@ -106,6 +95,13 @@ export default function ProfilePage() {
         setBankAccountNumber(data.billing.bank_account_number || "");
         setBankIfsc(data.billing.bank_ifsc || "");
       }
+      if (data?.couriers && Array.isArray(data.couriers)) {
+        setTplList(
+          data.couriers
+            .filter((c: any) => c.is_enabled !== false)
+            .map((c: any) => ({ id: c.id, name: c.name }))
+        );
+      }
       setAddresses(wRes.data.warehouses || []);
     } catch (err) {
       console.error("Failed to load settings:", err);
@@ -144,6 +140,22 @@ export default function ProfilePage() {
         bank_account_number: bankAccountNumber,
         bank_ifsc: bankIfsc,
       });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleSaveCouriers() {
+    setLoading(true);
+    setError("");
+    setSaved(false);
+    try {
+      const priorities = tplList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
+      await api.patch("/settings/couriers", { priorities });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
@@ -194,113 +206,67 @@ export default function ProfilePage() {
   }
 
   // TPL Swapping & Reordering Functions
+  async function autoSaveTpl(newList: { id: string; name: string }[]) {
+    try {
+      const priorities = newList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
+      await api.patch("/settings/couriers", { priorities });
+    } catch (err) {
+      console.error("Failed to auto-save couriers:", err);
+    }
+  }
+
   function moveTplUp(index: number) {
     if (index === 0) return;
-    setTplList((prev) => {
-      const newList = [...prev];
-      const temp = newList[index - 1];
-      newList[index - 1] = newList[index];
-      newList[index] = temp;
-      return newList;
-    });
+    const newList = [...tplList];
+    const temp = newList[index - 1];
+    newList[index - 1] = newList[index];
+    newList[index] = temp;
+    setTplList(newList);
+    autoSaveTpl(newList);
   }
 
   function moveTplDown(index: number) {
     if (index === tplList.length - 1) return;
-    setTplList((prev) => {
-      const newList = [...prev];
-      const temp = newList[index + 1];
-      newList[index + 1] = newList[index];
-      newList[index] = temp;
-      return newList;
-    });
+    const newList = [...tplList];
+    const temp = newList[index + 1];
+    newList[index + 1] = newList[index];
+    newList[index] = temp;
+    setTplList(newList);
+    autoSaveTpl(newList);
   }
 
   function handleDragStart(index: number) {
     setDraggedItemIndex(index);
   }
 
-  function handleDragOver(e: React.DragEvent, index: number) {
+  function handleDragOver(e: React.DragEvent) {
+    e.preventDefault();
+  }
+
+  function handleDrop(e: React.DragEvent, index: number) {
     e.preventDefault();
     if (draggedItemIndex === null || draggedItemIndex === index) return;
-    setTplList((prev) => {
-      const newList = [...prev];
-      const draggedItem = newList[draggedItemIndex];
-      newList.splice(draggedItemIndex, 1);
-      newList.splice(index, 0, draggedItem);
-      return newList;
-    });
-    setDraggedItemIndex(index);
+    const newList = [...tplList];
+    const draggedItem = newList[draggedItemIndex];
+    newList.splice(draggedItemIndex, 1);
+    newList.splice(index, 0, draggedItem);
+    setTplList(newList);
+    setDraggedItemIndex(null);
+    autoSaveTpl(newList);
   }
 
   function handleDragEnd() {
     setDraggedItemIndex(null);
   }
 
-  // Return TPL Drag & Drop Functions
-  function handleReturnDragStart(index: number) {
-    setDraggedReturnIndex(index);
-  }
-
-  function handleReturnDragOver(e: React.DragEvent, index: number) {
-    e.preventDefault();
-    if (draggedReturnIndex === null || draggedReturnIndex === index) return;
-    setReturnTplList((prev) => {
-      const newList = [...prev];
-      const draggedItem = newList[draggedReturnIndex];
-      newList.splice(draggedReturnIndex, 1);
-      newList.splice(index, 0, draggedItem);
-      return newList;
-    });
-    setDraggedReturnIndex(index);
-  }
-
-  function handleReturnDragEnd() {
-    setDraggedReturnIndex(null);
-  }
-
-  // Return TPL Functions
-  function moveReturnTplUp(index: number) {
-    if (index === 0) return;
-    setReturnTplList((prev) => {
-      const newList = [...prev];
-      const temp = newList[index - 1];
-      newList[index - 1] = newList[index];
-      newList[index] = temp;
-      return newList;
-    });
-  }
-
-  function moveReturnTplDown(index: number) {
-    if (index === returnTplList.length - 1) return;
-    setReturnTplList((prev) => {
-      const newList = [...prev];
-      const temp = newList[index + 1];
-      newList[index + 1] = newList[index];
-      newList[index] = temp;
-      return newList;
-    });
-  }
-
-  function removeTpl(id: number) {
+  function removeTpl(id: string) {
     setTplList((prev) => prev.filter((t) => t.id !== id));
-  }
-
-  function removeReturnTpl(id: number) {
-    setReturnTplList((prev) => prev.filter((t) => t.id !== id));
   }
 
   function addTpl() {
     const name = prompt("Enter TPL Courier Name (e.g. BLUEDART, DTDC, BLUEX):");
     if (name && name.trim()) {
-      setTplList((prev) => [...prev, { id: Date.now(), name: name.trim().toUpperCase() }]);
-    }
-  }
-
-  function addReturnTpl() {
-    const name = prompt("Enter Return TPL Courier Name (e.g. SHADOWFAX RETURN):");
-    if (name && name.trim()) {
-      setReturnTplList((prev) => [...prev, { id: Date.now(), name: name.trim().toUpperCase() }]);
+      setTplList((prev) => [...prev, { id: Date.now().toString(), name: name.trim().toUpperCase() }]);
     }
   }
 
@@ -340,7 +306,7 @@ export default function ProfilePage() {
             </span>
           )}
           <button
-            onClick={isBankTab ? handleSaveBilling : handleSaveProfile}
+            onClick={isBankTab ? handleSaveBilling : isTplTab ? handleSaveCouriers : handleSaveProfile}
             disabled={loading}
             className="bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[18px] py-[9px] text-[13px] font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-[6px]"
           >
@@ -557,7 +523,7 @@ export default function ProfilePage() {
       {/* ── TPL PRIORITIES TAB (MANAGED SWAP/WRAP SYSTEM) ── */}
       {isTplTab && (
         <div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-[20px] mt-[22px]">
+          <div className="mt-[22px] max-w-[600px]">
             {/* Forward TPL Priorities */}
             <div>
               <div className="text-[16px] font-semibold text-[#2F3A22]">TPL Priorities</div>
@@ -574,7 +540,8 @@ export default function ProfilePage() {
                     key={t.id}
                     draggable
                     onDragStart={() => handleDragStart(index)}
-                    onDragOver={(e) => handleDragOver(e, index)}
+                    onDragOver={handleDragOver}
+                    onDrop={(e) => handleDrop(e, index)}
                     onDragEnd={handleDragEnd}
                     className={`flex items-center gap-[12px] bg-[#FFF8EC] border rounded-[9px] p-[12px_14px] transition-all cursor-grab active:cursor-grabbing ${
                       draggedItemIndex === index ? "border-[#546B41] shadow-md opacity-75" : "border-[#E2D4B8]"
@@ -608,49 +575,6 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            {/* Return TPL Priorities */}
-            <div>
-              <div className="text-[16px] font-semibold text-[#2F3A22]">Return TPL Priorities</div>
-              <div className="text-[12px] text-[#8A9270] mt-[4px]">Return pickup is tried with the first TPL; if it fails, the next is used</div>
-              <div className="border border-[#EADFC8] rounded-[12px] p-[14px] mt-[14px] flex flex-col gap-[10px] bg-white">
-                {returnTplList.map((t, index) => (
-                  <div
-                    key={t.id}
-                    draggable
-                    onDragStart={() => handleReturnDragStart(index)}
-                    onDragOver={(e) => handleReturnDragOver(e, index)}
-                    onDragEnd={handleReturnDragEnd}
-                    className={`flex items-center gap-[12px] bg-[#FFF8EC] border rounded-[9px] p-[12px_14px] transition-all cursor-grab active:cursor-grabbing ${
-                      draggedReturnIndex === index ? "border-[#546B41] shadow-md opacity-75" : "border-[#E2D4B8]"
-                    }`}
-                  >
-                    <span className="w-[26px] h-[26px] rounded-[7px] bg-[#546B41] text-[#FFF8EC] flex items-center justify-center text-[13px] font-bold font-mono shrink-0">
-                      {index + 1}
-                    </span>
-                    <div className="flex flex-col text-[#8A9270] text-[10px] leading-none select-none">
-                      <button
-                        onClick={() => moveReturnTplUp(index)}
-                        disabled={index === 0}
-                        className="hover:text-[#546B41] disabled:opacity-30 cursor-pointer"
-                        title="Move Up"
-                      >
-                        ▲
-                      </button>
-                      <button
-                        onClick={() => moveReturnTplDown(index)}
-                        disabled={index === returnTplList.length - 1}
-                        className="hover:text-[#546B41] disabled:opacity-30 cursor-pointer"
-                        title="Move Down"
-                      >
-                        ▼
-                      </button>
-                    </div>
-                    <span className="text-[#8A9270] text-[15px] select-none">≡</span>
-                    <span className="text-[13px] font-semibold tracking-[0.3px] text-[#2F3A22]">{t.name}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
 
           <div className="flex justify-between mt-[30px]">

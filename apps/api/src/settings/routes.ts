@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query, queryOne } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import { isCourierLive } from '../config/env';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth, requireRole('seller'));
@@ -47,7 +48,7 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
       bank_account_number: seller?.bank_account_number,
       bank_ifsc: seller?.bank_ifsc,
     },
-    couriers: couriersRes,
+    couriers: (couriersRes as any[]).filter(c => isCourierLive(c.code)),
     auto_allocate_courier: seller?.auto_allocate_courier,
   });
 }));

@@ -47,6 +47,36 @@ export default function CourierIntegrationsPage() {
     }
   }
 
+  async function addCourier() {
+    const name = prompt("Enter new courier name (e.g. FedEx):");
+    if (!name) return;
+    const code = prompt("Enter courier code (e.g. fedex):");
+    if (!code) return;
+    
+    setActionId("add");
+    try {
+      await api.post("/super-admin/couriers", { name, code });
+      await load();
+    } catch (err) {
+      alert(apiErrorMessage(err));
+    } finally {
+      setActionId(null);
+    }
+  }
+
+  async function deleteCourier(id: string) {
+    if (!confirm("Are you sure you want to permanently delete this courier?")) return;
+    setActionId(id);
+    try {
+      await api.delete(`/super-admin/couriers/${id}`);
+      await load();
+    } catch (err) {
+      alert(apiErrorMessage(err));
+    } finally {
+      setActionId(null);
+    }
+  }
+
   const active = couriers.filter((c) => c.status === "active");
   const live = couriers.filter((c) => c.isLive);
 
@@ -114,8 +144,15 @@ export default function CourierIntegrationsPage() {
       </div>
 
       <div className="bg-white rounded-2xl border border-[#E5E8EF] shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#E5E8EF] bg-[#F8F9FB]">
+        <div className="px-6 py-4 border-b border-[#E5E8EF] bg-[#F8F9FB] flex justify-between items-center">
           <h2 className="text-sm font-bold text-[#0F172A]">All Couriers</h2>
+          <button 
+            onClick={addCourier}
+            disabled={actionId === "add"}
+            className="px-3 py-1.5 bg-[#4F46E5] text-white rounded-lg text-xs font-semibold hover:bg-[#4338CA] transition-colors disabled:opacity-50"
+          >
+            + Add Courier
+          </button>
         </div>
         {loading ? (
           <div className="py-16 text-center text-sm text-[#94A3B8] animate-pulse">
@@ -173,13 +210,22 @@ export default function CourierIntegrationsPage() {
                       </span>
                     </td>
                     <td className="px-5 py-3.5">
-                      <button
-                        disabled={actionId === c.id}
-                        onClick={() => toggleStatus(c.id, c.status)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 ${c.status === "active" ? "bg-[#FEE2E2] text-[#991B1B] hover:bg-[#FECACA]" : "bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]"}`}
-                      >
-                        {c.status === "active" ? "Disable" : "Enable"}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          disabled={actionId === c.id}
+                          onClick={() => toggleStatus(c.id, c.status)}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 ${c.status === "active" ? "bg-[#FEE2E2] text-[#991B1B] hover:bg-[#FECACA]" : "bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]"}`}
+                        >
+                          {c.status === "active" ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          disabled={actionId === c.id}
+                          onClick={() => deleteCourier(c.id)}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] transition-colors disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -1,6 +1,7 @@
 import { CourierProvider } from './CourierProvider';
 import { EkartProvider } from '../providers/EkartProvider';
 import { DelhiveryProvider } from '../providers/DelhiveryProvider';
+import { XpressbeesProvider } from '../providers/XpressbeesProvider';
 
 class CourierFactoryClass {
   private providers: Map<string, CourierProvider> = new Map();
@@ -8,7 +9,7 @@ class CourierFactoryClass {
   constructor() {
     this.registerProvider(new EkartProvider());
     this.registerProvider(new DelhiveryProvider());
-    // Future providers (Xpressbees) will be registered here
+    this.registerProvider(new XpressbeesProvider());
   }
 
   /**
