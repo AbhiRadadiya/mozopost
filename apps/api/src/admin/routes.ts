@@ -76,14 +76,26 @@ adminRouter.post(
   ah(async (req, res) => {
     const { businessName, ownerName, email, phone, gstin, city, password } = req.body;
     
+    // Check if email exists
+    const exists = await queryOne(`SELECT id FROM users WHERE email = $1`, [email]);
+    if (exists) throw new ApiError(409, 'Email already registered');
+
+    // Hash password
+    const bcrypt = require('bcryptjs');
+    const passwordHash = await bcrypt.hash(password || 'password123', 10);
+
     await withTransaction(async (client) => {
+      // Get tenant
+      const tenant = await client.query(`SELECT id FROM tenants WHERE slug = 'mozopost' LIMIT 1`);
+      const tenantId = tenant.rows[0].id;
+
       // 1. Create User
       const [firstName, ...lastNameParts] = (ownerName || '').split(' ');
       const lastName = lastNameParts.join(' ');
       const userRes = await client.query(
-        `INSERT INTO users (email, password_hash, role, first_name, last_name, status, kyc_status)
-         VALUES ($1, $2, 'seller', $3, $4, 'pending_kyc', 'pending') RETURNING id`,
-        [email, password || 'temp_hash', firstName || '', lastName || '']
+        `INSERT INTO users (tenant_id, email, password_hash, role, first_name, last_name, status, kyc_status, phone)
+         VALUES ($1, $2, $3, 'seller', $4, $5, 'pending_kyc', 'pending', $6) RETURNING id`,
+        [tenantId, email, passwordHash, firstName || '', lastName || '', phone]
       );
       const userId = userRes.rows[0].id;
 
@@ -100,6 +112,12 @@ adminRouter.post(
 
       // 4. Create Wallet
       await client.query(`INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)`, [sellerId]);
+
+      // 5. Enable default active couriers
+      await client.query(`
+        INSERT INTO merchant_courier_access (seller_id, courier_id, is_enabled)
+        SELECT $1, id, true FROM couriers WHERE status = 'active'
+      `, [sellerId]);
     });
 
     res.status(201).json({ message: 'Seller onboarded successfully' });

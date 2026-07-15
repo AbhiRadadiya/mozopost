@@ -1,63 +1,216 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Modal } from "@/components/ui/Modal";
+import * as XLSX from "xlsx";
+import { api, apiErrorMessage } from "@/lib/api";
 
-const SAMPLE_ROWS = [
-  {
-    row: 1,
-    orderId: "ORD-001",
-    name: "Rahul Sharma",
-    phone: "9876543210",
-    address: "204 MG Road",
-    city: "Bengaluru",
-    state: "Karnataka",
-    pincode: "560001",
-    weight: "0.5",
-    mode: "Prepaid",
-    cod: "0",
-    status: "valid",
-  },
-  {
-    row: 2,
-    orderId: "ORD-002",
-    name: "Priya Nair",
-    phone: "9999999999",
-    address: "Near temple",
-    city: "Mumbai",
-    state: "Maharashtra",
-    pincode: "400001",
-    weight: "0.8",
-    mode: "COD",
-    cod: "500",
-    status: "error",
-    error: "Blacklisted mobile",
-  },
-  {
-    row: 3,
-    orderId: "ORD-003",
-    name: "Ravi Kumar",
-    phone: "9876502345",
-    address: "12 Park St",
-    city: "Kolkata",
-    state: "West Bengal",
-    pincode: "700001",
-    weight: "1.2",
-    mode: "COD",
-    cod: "850",
-    status: "valid",
-  },
-];
+interface ParsedRow {
+  row: number;
+  orderId: string;
+  name: string;
+  phone: string;
+  address: string;
+  city: string;
+  state: string;
+  pincode: string;
+  weight: number;
+  mode: string;
+  cod: number;
+  status: "valid" | "error";
+  error?: string;
+  dto?: any; // The payload to send
+}
 
 export function BulkUploadModal({
   open,
   onClose,
+  onSuccess
 }: {
   open: boolean;
   onClose: () => void;
+  onSuccess?: () => void;
 }) {
+  const [rows, setRows] = useState<ParsedRow[]>([]);
   const [validated, setValidated] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>("");
+
+  useEffect(() => {
+    if (open) {
+      loadWarehouses();
+      // Reset state
+      setRows([]);
+      setValidated(false);
+      setDragActive(false);
+    }
+  }, [open]);
+
+  async function loadWarehouses() {
+    try {
+      const { data } = await api.get("/warehouses");
+      setWarehouses(data.warehouses || []);
+      if (data.warehouses?.length > 0) {
+        setSelectedWarehouseId(data.warehouses[0].id);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function handleFile(file: File) {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const data = new Uint8Array(e.target?.result as ArrayBuffer);
+      const workbook = XLSX.read(data, { type: "array" });
+      const firstSheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[firstSheetName];
+      const json = XLSX.utils.sheet_to_json(worksheet);
+
+      processShopifyData(json);
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function processShopifyData(data: any[]) {
+    const grouped = new Map();
+    // Group by Name (Order ID) to handle multiple line items
+    data.forEach((r) => {
+      const name = r["Name"] || r["Order ID"] || r["order_reference"];
+      if (!name) return;
+      if (!grouped.has(name)) {
+        grouped.set(name, { ...r });
+      } else {
+        const existing = grouped.get(name);
+        const w1 = parseFloat(existing["Lineitem weight"] || 0);
+        const w2 = parseFloat(r["Lineitem weight"] || 0);
+        existing["Lineitem weight"] = w1 + w2;
+      }
+    });
+
+    const uniqueRows = Array.from(grouped.values());
+
+    const parsed: ParsedRow[] = uniqueRows.map((row, index) => {
+      const orderId = String(row["Name"] || row["Order Name"] || row["order_reference"] || `ROW-${index+1}`);
+      const customerName = String(row["Shipping Name"] || row["Billing Name"] || row["Customer Name"] || "");
+      let phone = String(row["Shipping Phone"] || row["Phone"] || row["Billing Phone"] || "");
+      // Clean phone number
+      phone = phone.replace(/[^0-9]/g, "");
+      if (phone.length === 12 && phone.startsWith("91")) phone = phone.substring(2);
+      if (phone.length === 11 && phone.startsWith("0")) phone = phone.substring(1);
+
+      const email = String(row["Email"] || "");
+      const address1 = String(row["Shipping Address1"] || row["Shipping Street"] || "");
+      const address2 = String(row["Shipping Address2"] || "");
+      const city = String(row["Shipping City"] || "");
+      const state = String(row["Shipping Province"] || row["Shipping State"] || "");
+      let zip = String(row["Shipping Zip"] || row["Shipping Pincode"] || "");
+      zip = zip.replace(/\s+/g, "");
+
+      const finStatus = String(row["Financial Status"] || "").toLowerCase();
+      const isPaid = finStatus === "paid";
+      const paymentMode = isPaid ? "Prepaid" : "COD";
+
+      const total = parseFloat(row["Total"] || row["Subtotal"] || row["Lineitem price"] || 0);
+      let weight = parseFloat(row["Lineitem weight"] || 0);
+      if (isNaN(weight) || weight <= 0) weight = 0.5;
+
+      const dto = {
+        order_reference: orderId,
+        payment_mode: paymentMode,
+        cod_amount: paymentMode === "COD" ? total : 0,
+        declared_value: total || 1,
+        warehouse_id: selectedWarehouseId,
+        customer: {
+          name: customerName,
+          phone: phone,
+          email: email,
+        },
+        shipping_address: {
+          address_line_1: address1,
+          address_line_2: address2,
+          city: city,
+          state: state,
+          postal_code: zip,
+        },
+        package: {
+          weight: weight,
+        }
+      };
+
+      const errors = [];
+      if (!dto.customer.name || dto.customer.name.length < 2) errors.push("Invalid Name");
+      if (!dto.customer.phone || dto.customer.phone.length < 10) errors.push("Invalid Phone");
+      if (!dto.shipping_address.address_line_1 || dto.shipping_address.address_line_1.length < 4) errors.push("Invalid Address");
+      if (!dto.shipping_address.city) errors.push("Missing City");
+      if (!dto.shipping_address.state) errors.push("Missing State");
+      if (!dto.shipping_address.postal_code || dto.shipping_address.postal_code.length !== 6) errors.push("Invalid Pincode");
+
+      return {
+        row: index + 1,
+        orderId: dto.order_reference,
+        name: dto.customer.name,
+        phone: dto.customer.phone,
+        address: dto.shipping_address.address_line_1,
+        city: dto.shipping_address.city,
+        state: dto.shipping_address.state,
+        pincode: dto.shipping_address.postal_code,
+        weight: dto.package.weight,
+        mode: dto.payment_mode,
+        cod: dto.cod_amount,
+        status: errors.length > 0 ? "error" : "valid",
+        error: errors.join(", "),
+        dto,
+      };
+    });
+
+    setRows(parsed);
+    setValidated(true);
+  }
+
+  async function processValidOrders() {
+    const validDtos = rows.filter((r) => r.status === "valid").map((r) => ({ ...r.dto, warehouse_id: selectedWarehouseId }));
+    if (validDtos.length === 0) return;
+
+    setProcessing(true);
+    try {
+      const { data } = await api.post("/orders/bulk-upload", { orders: validDtos });
+      alert(data.message);
+      if (onSuccess) onSuccess();
+      onClose();
+    } catch (err) {
+      alert(apiErrorMessage(err));
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  function downloadTemplate() {
+    const template = [
+      {
+        "Name": "#1001",
+        "Shipping Name": "Rahul Sharma",
+        "Shipping Phone": "9876543210",
+        "Email": "rahul@example.com",
+        "Shipping Address1": "204 MG Road",
+        "Shipping Address2": "Apt 4B",
+        "Shipping City": "Bengaluru",
+        "Shipping Province": "Karnataka",
+        "Shipping Zip": "560001",
+        "Financial Status": "pending",
+        "Total": "650.00",
+        "Lineitem weight": "0.5"
+      }
+    ];
+    const ws = XLSX.utils.json_to_sheet(template);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Orders");
+    XLSX.writeFile(wb, "mozopost_orders_template.xlsx");
+  }
 
   if (!open) return null;
 
@@ -74,7 +227,7 @@ export function BulkUploadModal({
           </span>
         </div>
       }
-      subtitle="Upload multiple orders at once using our template."
+      subtitle="Upload multiple orders at once using Shopify export or our template."
       bodyClassName="bg-[#FFF8EC]"
       footer={
         <div className="flex justify-end gap-3 w-full">
@@ -85,10 +238,13 @@ export function BulkUploadModal({
           >
             Close
           </button>
-          {validated && (
-            <button className="px-5 py-2.5 bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] text-sm font-semibold rounded-lg hover:bg-[#E0E7CE] transition-colors shadow-sm">
-              Process {SAMPLE_ROWS.filter((r) => r.status === "valid").length}{" "}
-              valid orders
+          {validated && rows.filter((r) => r.status === "valid").length > 0 && (
+            <button 
+              onClick={processValidOrders}
+              disabled={processing || !selectedWarehouseId}
+              className="px-5 py-2.5 bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] text-sm font-semibold rounded-lg hover:bg-[#E0E7CE] transition-colors shadow-sm disabled:opacity-50"
+            >
+              {processing ? "Processing..." : `Process ${rows.filter((r) => r.status === "valid").length} valid orders`}
             </button>
           )}
         </div>
@@ -98,13 +254,36 @@ export function BulkUploadModal({
             {/* Left Column: Upload & Validation */}
             <div className="space-y-6">
               <div className="bg-white rounded-2xl shadow-sm border border-[#EADFC8] overflow-hidden">
-                <div className="px-6 py-5 border-b border-[#EADFC8] bg-white flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-[#2F3A22]">
-                    Upload Orders
-                  </h2>
+                <div className="px-6 py-5 border-b border-[#EADFC8] bg-white flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <h2 className="text-sm font-bold text-[#2F3A22]">
+                      Upload Orders
+                    </h2>
+                    {warehouses.length > 0 && (
+                      <select 
+                        value={selectedWarehouseId} 
+                        onChange={e => setSelectedWarehouseId(e.target.value)}
+                        className="bg-[#FFF8EC] border border-[#EADFC8] text-[#546B41] text-xs rounded px-2 py-1 outline-none font-semibold"
+                      >
+                        <option value="" disabled>Select Warehouse</option>
+                        {warehouses.map(w => (
+                          <option key={w.id} value={w.id}>{w.name}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                   <div className="flex gap-2">
+                    <input 
+                      type="file" 
+                      accept=".csv, .xlsx, .xls" 
+                      className="hidden" 
+                      ref={fileInputRef}
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
+                      }}
+                    />
                     <button
-                      onClick={() => setValidated(true)}
+                      onClick={() => fileInputRef.current?.click()}
                       className="px-4 py-2 bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] text-xs font-semibold rounded-lg hover:bg-[#E0E7CE] transition-colors shadow-sm flex items-center gap-1.5"
                     >
                       <svg
@@ -117,9 +296,12 @@ export function BulkUploadModal({
                       >
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
-                      Validate
+                      Select File
                     </button>
-                    <button className="px-4 py-2 bg-white border border-[#E2D4B8] text-[#6B7556] text-xs font-semibold rounded-lg hover:bg-[#FFF8EC] hover:text-[#2F3A22] transition-colors shadow-sm flex items-center gap-1.5">
+                    <button 
+                      onClick={downloadTemplate}
+                      className="px-4 py-2 bg-white border border-[#E2D4B8] text-[#6B7556] text-xs font-semibold rounded-lg hover:bg-[#FFF8EC] hover:text-[#2F3A22] transition-colors shadow-sm flex items-center gap-1.5"
+                    >
                       <svg
                         width="14"
                         height="14"
@@ -149,8 +331,11 @@ export function BulkUploadModal({
                       onDrop={(e) => {
                         e.preventDefault();
                         setDragActive(false);
-                        setValidated(true);
+                        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                          handleFile(e.dataTransfer.files[0]);
+                        }
                       }}
+                      onClick={() => fileInputRef.current?.click()}
                     >
                       <div className="w-16 h-16 bg-white rounded-full flex items-center justify-center shadow-sm mx-auto mb-4 border border-[#EADFC8]">
                         <svg
@@ -170,8 +355,7 @@ export function BulkUploadModal({
                         Drop CSV / Excel here or click to upload
                       </h3>
                       <p className="text-sm text-[#8A9270]">
-                        Max 500 rows per file. File must match the template
-                        format.
+                        Max 500 rows per file. Supports Shopify export format.
                       </p>
                     </div>
                   </div>
@@ -185,7 +369,7 @@ export function BulkUploadModal({
                           Total Rows
                         </div>
                         <div className="text-2xl font-bold text-[#2F3A22] font-mono">
-                          {SAMPLE_ROWS.length}
+                          {rows.length}
                         </div>
                       </div>
                       <div className="bg-[#F0FDF4] p-4 rounded-xl border border-[#BBF7D0]">
@@ -194,7 +378,7 @@ export function BulkUploadModal({
                         </div>
                         <div className="text-2xl font-bold text-[#16A34A] font-mono">
                           {
-                            SAMPLE_ROWS.filter((r) => r.status === "valid")
+                            rows.filter((r) => r.status === "valid")
                               .length
                           }
                         </div>
@@ -205,17 +389,17 @@ export function BulkUploadModal({
                         </div>
                         <div className="text-2xl font-bold text-[#EF4444] font-mono">
                           {
-                            SAMPLE_ROWS.filter((r) => r.status === "error")
+                            rows.filter((r) => r.status === "error")
                               .length
                           }
                         </div>
                       </div>
                     </div>
 
-                    <div className="border border-[#EADFC8] rounded-xl overflow-hidden mb-6">
+                    <div className="border border-[#EADFC8] rounded-xl overflow-hidden mb-6 max-h-[400px] overflow-y-auto">
                       <div className="overflow-x-auto">
                         <table className="w-full text-sm">
-                          <thead className="bg-[#FFF8EC] border-b border-[#EADFC8]">
+                          <thead className="bg-[#FFF8EC] border-b border-[#EADFC8] sticky top-0 z-10">
                             <tr>
                               <th className="px-4 py-3 text-left text-[10px] font-bold text-[#8A9270] uppercase tracking-widest w-12">
                                 #
@@ -227,6 +411,9 @@ export function BulkUploadModal({
                                 Name
                               </th>
                               <th className="px-4 py-3 text-left text-[10px] font-bold text-[#8A9270] uppercase tracking-widest">
+                                Phone
+                              </th>
+                              <th className="px-4 py-3 text-left text-[10px] font-bold text-[#8A9270] uppercase tracking-widest">
                                 Pincode
                               </th>
                               <th className="px-4 py-3 text-left text-[10px] font-bold text-[#8A9270] uppercase tracking-widest">
@@ -235,7 +422,7 @@ export function BulkUploadModal({
                             </tr>
                           </thead>
                           <tbody>
-                            {SAMPLE_ROWS.map((r) => (
+                            {rows.map((r) => (
                               <tr
                                 key={r.row}
                                 className={`border-b border-[#F6EEDB] last:border-0 ${r.status === "error" ? "bg-[#FEF2F2]" : "hover:bg-[#FFF8EC]"} transition-colors`}
@@ -248,6 +435,9 @@ export function BulkUploadModal({
                                 </td>
                                 <td className="px-4 py-3.5 text-xs font-medium text-[#2F3A22]">
                                   {r.name}
+                                </td>
+                                <td className="px-4 py-3.5 text-xs font-mono text-[#6B7556]">
+                                  {r.phone}
                                 </td>
                                 <td className="px-4 py-3.5 font-mono text-xs text-[#6B7556]">
                                   {r.pincode}
@@ -284,66 +474,15 @@ export function BulkUploadModal({
               <div className="bg-white rounded-2xl shadow-sm border border-[#EADFC8] overflow-hidden">
                 <div className="px-6 py-5 border-b border-[#EADFC8] bg-white">
                   <h2 className="text-sm font-bold text-[#2F3A22]">
-                    Upload History
+                    Instructions
                   </h2>
                 </div>
-                <div className="p-0">
-                  <table className="w-full text-xs">
-                    <thead className="bg-[#FFF8EC] border-b border-[#EADFC8]">
-                      <tr>
-                        <th className="px-4 py-3 text-left font-bold text-[#8A9270] uppercase tracking-widest text-[9px]">
-                          Date
-                        </th>
-                        <th className="px-4 py-3 text-left font-bold text-[#8A9270] uppercase tracking-widest text-[9px]">
-                          File
-                        </th>
-                        <th className="px-4 py-3 text-left font-bold text-[#8A9270] uppercase tracking-widest text-[9px]">
-                          OK
-                        </th>
-                        <th className="px-4 py-3 text-left font-bold text-[#8A9270] uppercase tracking-widest text-[9px]">
-                          Fail
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F6EEDB]">
-                      <tr className="hover:bg-[#FFF8EC]">
-                        <td className="px-4 py-3 text-[#6B7556] font-medium whitespace-nowrap">
-                          01 Jun
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[10px] text-[#2F3A22] font-medium truncate max-w-[100px]">
-                          orders_jun1.csv
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="text-[#16A34A] font-mono font-bold">
-                            115
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="text-[#EF4444] font-mono font-bold">
-                            5
-                          </span>
-                        </td>
-                      </tr>
-                      <tr className="hover:bg-[#FFF8EC]">
-                        <td className="px-4 py-3 text-[#6B7556] font-medium whitespace-nowrap">
-                          31 May
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[10px] text-[#2F3A22] font-medium truncate max-w-[100px]">
-                          bulk_may31.xlsx
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="text-[#16A34A] font-mono font-bold">
-                            84
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="text-[#8A9270] font-mono font-bold">
-                            0
-                          </span>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div className="p-4 text-sm text-[#6B7556] leading-relaxed space-y-3">
+                  <p>1. Export your orders from Shopify as CSV.</p>
+                  <p>2. Drag and drop the CSV file here.</p>
+                  <p>3. We will automatically map fields like Name, Shipping Address, and Weight.</p>
+                  <p>4. Review any errors in red. Orders with missing phone numbers or invalid pincodes will be skipped.</p>
+                  <p>5. Click <strong>Process valid orders</strong> to upload them.</p>
                 </div>
               </div>
         </div>

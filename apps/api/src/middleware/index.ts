@@ -52,5 +52,5 @@ export function errorHandler(err: any, req: Request, res: Response, next: NextFu
     return res.status(400).json({ error: `Validation error: ${errorMessages}`, details: err.errors });
   }
   console.error('[unhandled error]', err);
-  return res.status(500).json({ error: 'Internal server error' });
+  return res.status(500).json({ error: err.message || 'Internal server error' });
 }

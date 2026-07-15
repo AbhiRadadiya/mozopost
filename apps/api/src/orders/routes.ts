@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
+import { ZPaymentMode } from '../db/enums';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 import { calculateRate, autoAllocateCourier } from './rating';
 import { runFraudCheck } from '../fraud/engine';
@@ -144,6 +145,87 @@ ordersRouter.post(
       courierMock: false,
     });
   }),
+);
+
+ordersRouter.post(
+  '/bulk-upload',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    
+    const bulkOrderSchema = z.object({
+      orders: z.array(z.object({
+        order_reference: z.string().optional(),
+        payment_mode: ZPaymentMode,
+        cod_amount: z.number().min(0),
+        declared_value: z.number().min(0),
+        warehouse_id: z.string().uuid().optional(),
+        customer: z.object({
+          name: z.string().min(2),
+          phone: z.string().min(10),
+          email: z.string().email().optional().or(z.literal('')),
+        }),
+        shipping_address: z.object({
+          address_line_1: z.string().min(5),
+          address_line_2: z.string().optional(),
+          city: z.string().min(2),
+          state: z.string().min(2),
+          postal_code: z.string().length(6),
+        }),
+        package: z.object({
+          weight: z.number().positive(),
+        })
+      })).max(500)
+    });
+
+    const { orders } = bulkOrderSchema.parse(req.body);
+
+    const results: any[] = [];
+    let successCount = 0;
+
+    for (let i = 0; i < orders.length; i++) {
+      const dto = orders[i];
+      try {
+        const deadWeightKg = dto.package.weight;
+        const billedWeight = deadWeightKg; // simplification for bulk upload missing dimensions
+
+        await withTransaction(async (client) => {
+          await client.query(
+            `INSERT INTO orders (
+              seller_id, seller_order_id, status, payment_mode,
+              consignee_name, consignee_phone, consignee_email,
+              consignee_address1, consignee_address2, consignee_city, consignee_state, consignee_pincode,
+              warehouse_id, dead_weight_kg, billed_weight_kg,
+              declared_value, num_pieces,
+              courier_id, auto_allocated, base_freight, cod_charge, margin_applied, total_freight, cod_amount,
+              fraud_score, fraud_flags
+            ) VALUES (
+              $1,$2,'unprocessed',$3,
+              $4,$5,$6,
+              $7,$8,$9,$10,$11,
+              $12,$13,$14,
+              $15,$16,
+              null,false,0,0,0,0,$17,
+              0,'[]'
+            )`,
+            [
+              sellerId, dto.order_reference || null, dto.payment_mode,
+              dto.customer.name, dto.customer.phone, dto.customer.email || null,
+              dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
+              dto.warehouse_id || null, deadWeightKg, billedWeight,
+              dto.declared_value, 1, dto.cod_amount
+            ]
+          );
+        });
+        successCount++;
+        results.push({ index: i, success: true });
+      } catch (err: any) {
+        results.push({ index: i, success: false, error: err.message });
+      }
+    }
+
+    res.status(201).json({ message: `Successfully uploaded ${successCount} out of ${orders.length} orders`, results });
+  })
 );
 
 ordersRouter.post(

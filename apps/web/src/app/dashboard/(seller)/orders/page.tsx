@@ -371,7 +371,8 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
       });
       setToast({ open: true, message: `Order ${data.order.mozopost_order_id} successfully created!`, severity: 'success' });
       setForm(emptyForm); setFraud(null);
-      setTimeout(() => { onSuccess(); onClose(); }, 1500);
+      onSuccess();
+      setTimeout(() => { onClose(); }, 1500);
     } catch (err: any) { 
       // Handle array of validation errors or standard string error
       const msg = err.response?.data?.errors 
@@ -620,6 +621,7 @@ export default function OrdersPage() {
       <BulkUploadModal
         open={bulkModalOpen}
         onClose={() => setBulkModalOpen(false)}
+        onSuccess={() => load()}
       />
 
       <div className="animate-fade-up space-y-5">
