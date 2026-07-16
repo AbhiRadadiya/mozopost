@@ -167,8 +167,10 @@ export default function DashboardLayout({
 
   useEffect(() => {
     if (!loading && !user) router.replace("/login");
-    if (!loading && user && user.role !== "seller")
+    if (!loading && user && user.role === "master_admin")
       router.replace("/dashboard/admin");
+    if (!loading && user && user.role === "super_admin")
+      router.replace("/dashboard/superadmin");
   }, [loading, user, router]);
 
   useEffect(() => {

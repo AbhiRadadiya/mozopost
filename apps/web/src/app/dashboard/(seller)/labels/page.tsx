@@ -752,7 +752,7 @@ export default function LabelsPage() {
             <div className="text-[12px] text-[#8A9270] mb-[12px] leading-[1.5]">
               This template will be used if a specific courier template is not set below.
             </div>
-            <div className="grid grid-cols-2 gap-[14px]">
+            <div className="grid grid-cols-3 gap-[14px]">
               {TEMPLATES.map((t) => {
                 const isSelected = settings?.template_id === t.id;
                 return (
@@ -761,7 +761,7 @@ export default function LabelsPage() {
                     onClick={() =>
                       setSettings((p: any) => ({ ...p, template_id: t.id }))
                     }
-                    className="cursor-pointer group"
+                    className="cursor-pointer group flex flex-col items-center"
                   >
                     <div
                       className={`w-[148px] h-[218px] overflow-hidden bg-white rounded-[6px] transition-all duration-200 border-2 ${
