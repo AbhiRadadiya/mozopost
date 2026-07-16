@@ -305,4 +305,25 @@ export class EkartProvider implements CourierProvider {
       return null;
     }
   }
+
+  async actionNdr(awb: string, action: 'REATTEMPT' | 'RTO', instructions?: string): Promise<boolean> {
+    try {
+      console.log(`[Ekart] Actioning NDR for AWB: ${awb}, Action: ${action}`);
+
+      // Adjust endpoint depending on Ekart's specific NDR action API
+      const payload = {
+        tracking_id: awb,
+        action: action === 'REATTEMPT' ? 'REATTEMPT' : 'RTO',
+        remarks: instructions || (action === 'REATTEMPT' ? 'Customer wants delivery' : 'Return requested')
+      };
+
+      const res = await this.authed('post', '/v1/ndr/action', { body: payload });
+
+      console.log(`[Ekart] NDR Action Response:`, res);
+      return true; // We assume authed throws if it fails
+    } catch (err: any) {
+      console.error(`[Ekart] NDR Action Error for AWB ${awb}:`, err.response?.data || err.message);
+      return false;
+    }
+  }
 }

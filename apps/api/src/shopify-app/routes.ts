@@ -48,8 +48,10 @@ async function getDefaultWarehouse(sellerId: string) {
     name: string;
     contact_phone: string;
     address_line1: string;
+    city: string;
+    state: string;
   }>(
-    `SELECT id, pincode, name, contact_phone, address_line1
+    `SELECT id, pincode, name, contact_phone, address_line1, city, state
      FROM warehouses
      WHERE seller_id = $1 AND is_active = true
      ORDER BY is_default DESC, created_at ASC
@@ -451,12 +453,17 @@ shopifyAppRouter.post(
 
     // 4. Get warehouse for origin pincode
     const warehouse = order.warehouse_id
-      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string }>(
-          `SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`,
+      ? await queryOne<{ id: string; pincode: string; name: string; contact_phone: string; address_line1: string; city: string; state: string }>(
+          `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`,
           [order.warehouse_id],
         )
       : await getDefaultWarehouse(sellerId);
-    const originPincode = warehouse?.pincode || '110001';
+
+    if (!warehouse) {
+      throw new ApiError(400, 'Please add a warehouse first before you can ship the order.');
+    }
+
+    const originPincode = warehouse.pincode;
 
     // 5. Calculate billed weight
     const deadWeightKg = parseFloat(order.dead_weight_kg || '0');
@@ -588,8 +595,9 @@ shopifyAppRouter.post(
           address_line_1: order.consignee_address1, address_line_2: order.consignee_address2,
           city: order.consignee_city, state: order.consignee_state, postal_code: order.consignee_pincode,
         },
-        originPincode, warehouseId: warehouse?.id, originName: warehouse?.name,
-        originPhone: warehouse?.contact_phone, originAddress: warehouse?.address_line1,
+        originPincode, warehouseId: warehouse.id, originName: warehouse.name,
+        originPhone: warehouse.contact_phone, originAddress: warehouse.address_line1,
+        originCity: warehouse.city, originState: warehouse.state,
         package: { weight: billedWeight },
         payment_mode: order.payment_mode,
         cod_amount:   parseFloat(order.cod_amount || '0'),

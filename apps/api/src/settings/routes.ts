@@ -129,12 +129,13 @@ settingsRouter.patch('/couriers', ah(async (req: AuthedRequest, res) => {
 
   if (Array.isArray(priorities)) {
     for (const p of priorities) {
+      const isEnabled = p.is_enabled !== undefined ? p.is_enabled : true;
       // Upsert into merchant_courier_access
       await query(
         `INSERT INTO merchant_courier_access (seller_id, courier_id, priority, is_enabled)
-         VALUES ($1, $2, $3, true)
-         ON CONFLICT (seller_id, courier_id) DO UPDATE SET priority = EXCLUDED.priority`,
-        [sellerId, p.courier_id, p.priority]
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (seller_id, courier_id) DO UPDATE SET priority = EXCLUDED.priority, is_enabled = EXCLUDED.is_enabled`,
+        [sellerId, p.courier_id, p.priority, isEnabled]
       );
     }
   }

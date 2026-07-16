@@ -218,7 +218,7 @@ export function BulkUploadModal({
     <Modal
       isOpen={open}
       onClose={onClose}
-      width="100%"
+      width="900px"
       title={
         <div className="flex items-center gap-3">
           Bulk Upload

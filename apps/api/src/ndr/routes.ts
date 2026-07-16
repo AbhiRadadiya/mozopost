@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query, queryOne } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import { CourierFactory } from '../couriers/core/CourierFactory';
 
 export const ndrRouter = Router();
 ndrRouter.use(requireAuth, requireRole('seller'));
@@ -25,6 +26,69 @@ ndrRouter.get(
     );
     res.json({ ndrRecords: rows });
   }),
+);
+
+ndrRouter.post(
+  '/bulk-action',
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const { orderIds, action } = req.body; // action: 'reattempt' | 'rto'
+
+    if (!orderIds || !Array.isArray(orderIds) || orderIds.length === 0) {
+      throw new ApiError(400, 'orderIds array is required');
+    }
+    if (action !== 'reattempt' && action !== 'rto') {
+      throw new ApiError(400, 'Invalid action. Must be reattempt or rto');
+    }
+
+    const successful = [];
+    const failed = [];
+
+    for (const orderId of orderIds) {
+      try {
+        const order = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [orderId, sellerId]);
+        if (!order) throw new Error('Order not found');
+
+        const ndr = await queryOne<any>(`SELECT * FROM ndr_records WHERE order_id = $1 AND resolved_at IS NULL ORDER BY ndr_at DESC LIMIT 1`, [order.id]);
+        if (!ndr) throw new Error('No pending NDR for this order');
+        if (!order.awb_number) throw new Error('Order has no AWB number');
+
+        // Resolve the courier provider dynamically and fire the action
+        const courierConfig = await queryOne<any>(`SELECT * FROM courier_configs WHERE id = $1`, [order.courier_id]);
+        if (!courierConfig) throw new Error('Courier config not found');
+        
+        const provider = CourierFactory.getProvider(courierConfig);
+        if (provider.actionNdr) {
+          const apiAction = action === 'reattempt' ? 'REATTEMPT' : 'RTO';
+          const success = await provider.actionNdr(order.awb_number, apiAction);
+          if (!success) {
+            throw new Error('Logistics partner API rejected the action');
+          }
+        }
+
+        // Action successful - record it locally
+        await query(`UPDATE ndr_records SET action_taken = $1, action_at = NOW(), resolved_at = NOW() WHERE id = $2`, [action, ndr.id]);
+
+        if (action === 'rto') {
+          await query(`UPDATE orders SET status = 'rto_initiated', rto_initiated_at = NOW() WHERE id = $1`, [order.id]);
+        } else if (action === 'reattempt') {
+          await query(`UPDATE orders SET status = 'reattempt_requested' WHERE id = $1`, [order.id]);
+        }
+
+        successful.push(orderId);
+      } catch (err: any) {
+        console.error(`Failed to action NDR for order ${orderId}:`, err.message);
+        failed.push({ orderId, reason: err.message });
+      }
+    }
+
+    res.json({
+      success: successful.length > 0,
+      processed: successful.length,
+      failed: failed.length,
+      errors: failed
+    });
+  })
 );
 
 ndrRouter.post(

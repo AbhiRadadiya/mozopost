@@ -48,8 +48,7 @@ export default function ProfilePage() {
   const [bankIfsc, setBankIfsc] = useState("");
 
   // TPL Priorities state
-  const [tplList, setTplList] = useState<{ id: string, name: string }[]>([]);
-
+  const [tplList, setTplList] = useState<{ id: string, name: string, is_enabled: boolean }[]>([]);
   const [draggedItemIndex, setDraggedItemIndex] = useState<number | null>(null);
 
   // Warehouse Addresses state
@@ -97,9 +96,7 @@ export default function ProfilePage() {
       }
       if (data?.couriers && Array.isArray(data.couriers)) {
         setTplList(
-          data.couriers
-            .filter((c: any) => c.is_enabled !== false)
-            .map((c: any) => ({ id: c.id, name: c.name }))
+          data.couriers.map((c: any) => ({ id: c.id, name: c.name, is_enabled: c.is_enabled !== false }))
         );
       }
       setAddresses(wRes.data.warehouses || []);
@@ -154,7 +151,7 @@ export default function ProfilePage() {
     setError("");
     setSaved(false);
     try {
-      const priorities = tplList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
+      const priorities = tplList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1, is_enabled: c.is_enabled }));
       await api.patch("/settings/couriers", { priorities });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -206,9 +203,9 @@ export default function ProfilePage() {
   }
 
   // TPL Swapping & Reordering Functions
-  async function autoSaveTpl(newList: { id: string; name: string }[]) {
+  async function autoSaveTpl(newList: { id: string; name: string; is_enabled: boolean }[]) {
     try {
-      const priorities = newList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
+      const priorities = newList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1, is_enabled: c.is_enabled }));
       await api.patch("/settings/couriers", { priorities });
     } catch (err) {
       console.error("Failed to auto-save couriers:", err);
@@ -259,6 +256,13 @@ export default function ProfilePage() {
     setDraggedItemIndex(null);
   }
 
+  function toggleTplEnabled(index: number) {
+    const newList = [...tplList];
+    newList[index].is_enabled = !newList[index].is_enabled;
+    setTplList(newList);
+    autoSaveTpl(newList);
+  }
+
   function removeTpl(id: string) {
     setTplList((prev) => prev.filter((t) => t.id !== id));
   }
@@ -266,7 +270,7 @@ export default function ProfilePage() {
   function addTpl() {
     const name = prompt("Enter TPL Courier Name (e.g. BLUEDART, DTDC, BLUEX):");
     if (name && name.trim()) {
-      setTplList((prev) => [...prev, { id: Date.now().toString(), name: name.trim().toUpperCase() }]);
+      setTplList((prev) => [...prev, { id: Date.now().toString(), name: name.trim().toUpperCase(), is_enabled: true }]);
     }
   }
 
@@ -569,7 +573,15 @@ export default function ProfilePage() {
                       </button>
                     </div>
                     <span className="text-[#8A9270] text-[15px] select-none">≡</span>
-                    <span className="text-[13px] font-semibold tracking-[0.3px] text-[#2F3A22]">{t.name}</span>
+                    <span className={`text-[13px] font-semibold tracking-[0.3px] ${t.is_enabled ? 'text-[#2F3A22]' : 'text-[#A0A88D] line-through'}`}>{t.name}</span>
+                    <div className="ml-auto flex items-center">
+                      <button 
+                        onClick={() => toggleTplEnabled(index)}
+                        className={`relative w-[34px] h-[20px] rounded-full transition-colors ${t.is_enabled ? 'bg-[#546B41]' : 'bg-[#D1D5CB]'}`}
+                      >
+                        <span className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${t.is_enabled ? 'translate-x-[14px]' : 'translate-x-0'}`}></span>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

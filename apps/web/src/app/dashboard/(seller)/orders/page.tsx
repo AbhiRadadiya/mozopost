@@ -31,6 +31,7 @@ const STATUS_TABS = [
   { key: 'delivered',        label: 'Delivered',         dot: '#10B981' },
   { key: 'rto',              label: 'RTO',               dot: '#EF4444' },
   { key: 'cancelled',        label: 'Cancelled',         dot: '#94A3B8' },
+  { key: 'all',              label: 'All Orders',        dot: '#334155' },
 ];
 
 /* Tabs where shipment hasn't happened yet → hide AWB/Courier/Status/Freight, show Ship btn */
@@ -69,6 +70,8 @@ const emptyForm = {
   payment_mode: 'PREPAID' as 'PREPAID' | 'COD',
   cod_amount: 0,
   declared_value: 0,
+  total_discount: 0,
+  items: [{ name: '', sku: '', quantity: 1, unit_price: 0, tax_rate: 0, hsn_code: '' }],
   customer: { name: '', email: '', phone: '' },
   shipping_address: { address_line_1: '', address_line_2: '', city: '', state: '', postal_code: '' },
   package: { weight: '', length: '', width: '', height: '' },
@@ -304,13 +307,14 @@ function CancelShipModal({
 /* ─────────────────────────────────────────────────────────
    Add Order Drawer
    ───────────────────────────────────────────────────────── */
-function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
-  open: boolean; onClose: () => void; onSuccess: () => void; couriers: Courier[];
+function AddOrderDrawer({ open, onClose, onSuccess, couriers, editOrderId }: {
+  open: boolean; onClose: () => void; onSuccess: () => void; couriers: Courier[]; editOrderId?: string | null;
 }) {
   const [form, setForm] = useState(emptyForm);
   const [fraud, setFraud] = useState<FraudResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [fetching, setFetching] = useState(false);
   
   // Setup MUI Toast State
   const [toast, setToast] = useState<{ open: boolean, message: string, severity: 'success' | 'error' | 'info' | 'warning' }>({
@@ -346,19 +350,75 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
     return () => clearTimeout(t);
   }, [form.customer.phone, form.shipping_address.address_line_1, form.shipping_address.city, form.shipping_address.state, form.shipping_address.postal_code, form.payment_mode, form.cod_amount]);
 
+  // Fetch order details if editing
+  useEffect(() => {
+    if (open && editOrderId) {
+      setFetching(true);
+      api.get(`/orders/${editOrderId}`).then(({ data }) => {
+        const o = data.order;
+        setForm({
+          order_reference: o.seller_order_id || '',
+          payment_mode: (o.payment_mode || 'PREPAID').toUpperCase() as any,
+          cod_amount: Number(o.cod_amount) || 0,
+          declared_value: Number(o.declared_value) || 0,
+          total_discount: Number(o.total_discount) || 0,
+          items: (o.items && o.items.length > 0) ? o.items.map((i: any) => ({
+            name: i.name, sku: i.sku, quantity: Number(i.quantity) || 1, unit_price: Number(i.unit_price) || 0, tax_rate: Number(i.tax_rate) || 0, hsn_code: i.hsn_code || ''
+          })) : emptyForm.items,
+          customer: { name: o.consignee_name || '', email: o.consignee_email || '', phone: o.consignee_phone || '' },
+          shipping_address: { address_line_1: o.consignee_address1 || '', address_line_2: o.consignee_address2 || '', city: o.consignee_city || '', state: o.consignee_state || '', postal_code: o.consignee_pincode || '' },
+          package: { weight: o.dead_weight_kg || '', length: o.length_cm || '', width: o.width_cm || '', height: o.height_cm || '' },
+          shipping: { courier_id: o.courier_id || '' },
+          warehouse_id: o.warehouse_id || '',
+        });
+      }).catch(err => {
+        setToast({ open: true, message: 'Failed to fetch order details', severity: 'error' });
+      }).finally(() => {
+        setFetching(false);
+      });
+    } else if (open && !editOrderId) {
+      setForm(emptyForm);
+      setFraud(null);
+    }
+  }, [open, editOrderId]);
+
   function calcVolWeight() {
     const l = parseFloat(form.package.length)||0, w = parseFloat(form.package.width)||0, h = parseFloat(form.package.height)||0;
     return l && w && h ? (l * w * h) / 5000 : 0;
   }
 
+  function calcSubtotal() {
+    return form.items.reduce((acc, item) => acc + (Number(item.unit_price) || 0) * (Number(item.quantity) || 0), 0);
+  }
+
+  function calcTotalTax() {
+    return form.items.reduce((acc, item) => {
+      const price = Number(item.unit_price) || 0;
+      const qty = Number(item.quantity) || 0;
+      const tax = Number(item.tax_rate) || 0;
+      return acc + (price * qty * tax / 100);
+    }, 0);
+  }
+
+  function calcTotalAmount() {
+    return Math.max(0, calcSubtotal() - (Number(form.total_discount) || 0) + calcTotalTax());
+  }
+
   async function handleSubmit() {
     setSubmitting(true);
     try {
-      const { data } = await api.post('/orders', {
+      const payload = {
         ...form,
         payment_mode: form.payment_mode,
         cod_amount: form.payment_mode === 'COD' ? Number(form.cod_amount) : 0,
-        declared_value: Number(form.declared_value),
+        declared_value: calcTotalAmount(),
+        total_discount: Number(form.total_discount) || 0,
+        items: form.items.map(item => ({
+          ...item,
+          quantity: Number(item.quantity) || 1,
+          unit_price: Number(item.unit_price) || 0,
+          tax_rate: Number(item.tax_rate) || 0,
+        })),
         package: {
           weight: Number(form.package.weight),
           length: form.package.length ? Number(form.package.length) : undefined,
@@ -368,8 +428,16 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
         shipping: {
           courier_id: form.shipping.courier_id || null,
         }
-      });
-      setToast({ open: true, message: `Order ${data.order.mozopost_order_id} successfully created!`, severity: 'success' });
+      };
+
+      if (editOrderId) {
+        await api.put(`/orders/${editOrderId}`, payload);
+        setToast({ open: true, message: `Order successfully updated!`, severity: 'success' });
+      } else {
+        const { data } = await api.post('/orders', payload);
+        setToast({ open: true, message: `Order ${data.order.mozopost_order_id} successfully created!`, severity: 'success' });
+      }
+      
       setForm(emptyForm); setFraud(null);
       onSuccess();
       setTimeout(() => { onClose(); }, 1500);
@@ -393,16 +461,22 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#EADFC8] bg-white shrink-0">
           <div>
-            <h2 className="text-base font-bold text-[#2F3A22]">Create New Order</h2>
-            <p className="text-xs text-[#8A9270] mt-0.5">Fill in the shipment details below</p>
+            <h2 className="text-base font-bold text-[#2F3A22]">{editOrderId ? 'Edit Order' : 'Create New Order'}</h2>
+            <p className="text-xs text-[#8A9270] mt-0.5">{editOrderId ? 'Update shipment details' : 'Fill in the shipment details below'}</p>
           </div>
           <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8A9270] hover:bg-[#FFF8EC] hover:text-[#546B41] transition-colors">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </div>
 
-        {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        {fetching ? (
+          <div className="flex-1 flex items-center justify-center">
+            <svg className="animate-spin w-8 h-8 text-[#546B41]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
+          </div>
+        ) : (
+          <>
+            {/* Scrollable body */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {/* Step 1 */}
           <div className="bg-white p-5 rounded-xl border border-[#EADFC8]">
             <div className="flex items-center gap-2 mb-4">
@@ -456,25 +530,118 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
             </div>
           )}
 
-          {/* Step 2 */}
+          {/* Step 2: Product Details */}
           <div className="bg-white p-5 rounded-xl border border-[#EADFC8]">
             <div className="flex items-center gap-2 mb-4">
               <div className="w-6 h-6 rounded-full bg-[#EDF0E4] border border-[#CBD7B5] flex items-center justify-center text-[#546B41] text-xs font-bold">2</div>
-              <h3 className="text-sm font-bold text-[#2F3A22]">Package & Payment</h3>
+              <h3 className="text-sm font-bold text-[#2F3A22]">Product Details</h3>
             </div>
-            <div className="mb-4">
-              <label className="block text-xs font-semibold text-[#6B7556] mb-1.5">Payment Mode</label>
-              <div className="flex rounded-lg border border-[#E2D4B8] overflow-hidden w-fit p-1 bg-[#F9FAFC]">
+            
+            <div className="space-y-4">
+              {form.items.map((item, idx) => (
+                <div key={idx} className="p-4 border border-[#E2D4B8] rounded-lg relative bg-[#F9FAFC]">
+                  {form.items.length > 1 && (
+                    <button type="button" onClick={() => set('items', form.items.filter((_, i) => i !== idx))}
+                      className="absolute top-4 right-4 w-8 h-8 rounded border border-[#FECACA] bg-[#FEF2F2] flex items-center justify-center text-[#991B1B] hover:bg-[#FEE2E2] transition-colors">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" /></svg>
+                    </button>
+                  )}
+                  
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className={form.items.length > 1 ? "md:pr-10" : ""}>
+                      <ProInput label="Product Name" required placeholder="Select product or enter name" value={item.name} 
+                        onChange={e => {
+                          const newItems = [...form.items];
+                          newItems[idx].name = e.target.value;
+                          set('items', newItems);
+                        }} />
+                    </div>
+                  </div>
+                  
+                  <div className="grid grid-cols-2 gap-4 mt-4">
+                    <ProInput label="Unit Price" required type="number" placeholder="Enter unit price" value={item.unit_price || ''} 
+                      onChange={e => {
+                        const newItems = [...form.items];
+                        newItems[idx].unit_price = e.target.value as any;
+                        set('items', newItems);
+                      }} />
+                    <ProInput label="Quantity" required type="number" placeholder="Enter quantity" value={item.quantity || ''} 
+                      onChange={e => {
+                        const newItems = [...form.items];
+                        newItems[idx].quantity = e.target.value as any;
+                        set('items', newItems);
+                      }} />
+                    <ProInput label="Tax Rate (in %)" type="number" placeholder="Enter tax rate" value={item.tax_rate || ''} 
+                      onChange={e => {
+                        const newItems = [...form.items];
+                        newItems[idx].tax_rate = e.target.value as any;
+                        set('items', newItems);
+                      }} />
+                    <ProInput label="HSN Code" placeholder="Enter HSN code" value={item.hsn_code} 
+                      onChange={e => {
+                        const newItems = [...form.items];
+                        newItems[idx].hsn_code = e.target.value;
+                        set('items', newItems);
+                      }} />
+                    <ProInput label="SKU ID" placeholder="Enter SKU ID" value={item.sku} 
+                      onChange={e => {
+                        const newItems = [...form.items];
+                        newItems[idx].sku = e.target.value;
+                        set('items', newItems);
+                      }} />
+                  </div>
+                </div>
+              ))}
+              
+              <div>
+                <button type="button" onClick={() => set('items', [...form.items, { name: '', sku: '', quantity: 1, unit_price: 0, tax_rate: 0, hsn_code: '' }])}
+                  className="px-4 py-2 text-xs font-semibold text-[#546B41] bg-white border border-[#CBD7B5] rounded flex items-center gap-2 hover:bg-[#F9FAFC] transition-colors">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M5 12h14" /></svg>
+                  ADD ANOTHER PRODUCT
+                </button>
+              </div>
+              
+              <div className="pt-4 border-t border-[#E2D4B8]">
+                <ProInput label="Total Discount" type="number" placeholder="Enter total discount" value={form.total_discount || ''} onChange={e => set('total_discount', e.target.value)} />
+              </div>
+              
+              <div className="mt-6 bg-[#F9FAFC] rounded-xl border border-[#E2D4B8] p-4 text-sm">
+                <div className="text-[10px] font-bold text-[#8A9270] tracking-widest mb-3 uppercase">Breakdown</div>
+                <div className="space-y-2 text-[#4A553C]">
+                  <div className="flex justify-between"><span>Subtotal</span><span>₹{calcSubtotal().toFixed(2)}</span></div>
+                  <div className="flex justify-between text-[#991B1B]"><span>Total Discount</span><span>-₹{(Number(form.total_discount) || 0).toFixed(2)}</span></div>
+                  <div className="flex justify-between"><span>Total Tax</span><span>₹{calcTotalTax().toFixed(2)}</span></div>
+                </div>
+                <div className="border-t border-[#E2D4B8] mt-3 pt-3 flex justify-between font-bold text-[#2F3A22] text-base">
+                  <span>Total Amount</span><span>₹{calcTotalAmount().toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3 */}
+          <div className="bg-white p-5 rounded-xl border border-[#EADFC8]">
+            <div className="flex items-center gap-2 mb-4">
+              <div className="w-6 h-6 rounded-full bg-[#EDF0E4] border border-[#CBD7B5] flex items-center justify-center text-[#546B41] text-xs font-bold">3</div>
+              <h3 className="text-sm font-bold text-[#2F3A22]">Package & Payment Details</h3>
+            </div>
+            
+            <div className="mb-6 pb-6 border-b border-[#E2D4B8]">
+              <label className="block text-xs font-semibold text-[#6B7556] mb-1.5">Payment Method <span className="text-[#EF4444]">*</span></label>
+              <div className="flex rounded-lg border border-[#E2D4B8] overflow-hidden w-full bg-[#F9FAFC]">
                 {['PREPAID','COD'].map(mode => (
                   <button key={mode} type="button" onClick={() => set('payment_mode', mode as any)}
-                    className={`px-6 py-2 text-sm font-semibold transition-colors rounded-md ${form.payment_mode === mode ? 'bg-white shadow-sm border border-[#E2D4B8] text-[#2F3A22]' : 'bg-transparent text-[#8A9270] hover:text-[#546B41]'}`}>
-                    {mode === 'PREPAID' ? 'Prepaid' : 'COD'}
+                    className={`flex-1 py-2.5 text-sm font-semibold transition-colors ${form.payment_mode === mode ? 'bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1)] border border-[#E2D4B8] text-[#2F3A22] rounded-md m-1' : 'bg-transparent text-[#8A9270] hover:text-[#546B41] m-1'}`}>
+                    <div className="flex items-center justify-center gap-2">
+                      {mode === 'PREPAID' ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 100 4h4a2 2 0 110 4H8m4-10v12"/></svg> : null}
+                      {mode === 'PREPAID' ? 'Prepaid' : 'Cash on Delivery'}
+                    </div>
                   </button>
                 ))}
               </div>
             </div>
             {form.payment_mode === 'COD' && (
-              <div className="mb-4">
+              <div className="mb-6 pb-6 border-b border-[#E2D4B8]">
                 <ProInput label="COD Amount (₹)" required type="number" value={form.cod_amount} onChange={e => set('cod_amount', e.target.value)} />
               </div>
             )}
@@ -490,11 +657,10 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers }: {
                 Volumetric: <strong className="font-mono-nb">{calcVolWeight().toFixed(3)} kg</strong> — billed at the higher of dead/vol weight
               </div>
             )}
-            <div className="mt-4">
-              <ProInput label="Declared Value (₹)" type="number" placeholder="500" value={form.declared_value} onChange={e => set('declared_value', e.target.value)} />
-            </div>
           </div>
         </div>
+          </>
+        )}
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-[#EADFC8] bg-white flex gap-3 shrink-0">
@@ -534,14 +700,17 @@ export default function OrdersPage() {
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editOrderId, setEditOrderId] = useState<string | null>(null);
   const [couriers, setCouriers] = useState<Courier[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [shipModal, setShipModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [cancelModal, setCancelModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [counts, setCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     api.get('/couriers').then(r => setCouriers(r.data.couriers?.filter((c: Courier) => c.is_enabled !== false) || []));
+    api.get('/orders/counts').then(r => setCounts(r.data.counts || {}));
   }, []);
 
   useEffect(() => { load(); }, [status, page]);
@@ -614,9 +783,10 @@ export default function OrdersPage() {
       />
       <AddOrderDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={() => { setDrawerOpen(false); setEditOrderId(null); }}
         onSuccess={() => load()}
         couriers={couriers}
+        editOrderId={editOrderId}
       />
       <BulkUploadModal
         open={bulkModalOpen}
@@ -635,7 +805,7 @@ export default function OrdersPage() {
           </div>
           <div className="flex items-center gap-2.5">
             <button
-              onClick={() => setDrawerOpen(true)}
+              onClick={() => { setEditOrderId(null); setDrawerOpen(true); }}
               className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-xs font-medium hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
             >
               + Create Order
@@ -671,7 +841,7 @@ export default function OrdersPage() {
                       : 'bg-[#FFF8EC] text-[#8A9270] border-[#E2D4B8]'
                   }`}
                 >
-                  {status === tab.key ? (meta?.total || orders.length) : '0'}
+                  {counts[tab.key] !== undefined ? counts[tab.key] : (status === tab.key ? (meta?.total || orders.length) : '0')}
                 </span>
               </button>
             );
@@ -720,7 +890,17 @@ export default function OrdersPage() {
             </span>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => alert('Printing labels for selected orders...')}
+                onClick={async () => {
+                  if (selected.length === 0) return;
+                  try {
+                    const orderIds = selected.join(',');
+                    const res = await api.get(`/labels/generate?orderIds=${orderIds}`, { responseType: 'blob' });
+                    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+                    window.open(url, '_blank');
+                  } catch (err) {
+                    alert(apiErrorMessage(err));
+                  }
+                }}
                 className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
               >
                 ⎙ Print Labels
@@ -784,18 +964,19 @@ export default function OrdersPage() {
                   <TableCell>Status</TableCell>
                   <TableCell>Customer</TableCell>
                   <TableCell>Created At</TableCell>
+                  <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {loading ? (
                   <TableRow>
-                    <TableCell colSpan={7} sx={{ padding: '32px', textAlign: 'center', color: '#8A9270', fontSize: '14px' }}>
+                    <TableCell colSpan={8} sx={{ padding: '32px', textAlign: 'center', color: '#8A9270', fontSize: '14px' }}>
                       Loading orders...
                     </TableCell>
                   </TableRow>
                 ) : orders.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} sx={{ padding: '48px', textAlign: 'center', borderBottom: 'none' }}>
+                    <TableCell colSpan={8} sx={{ padding: '48px', textAlign: 'center', borderBottom: 'none' }}>
                       <div className="flex flex-col items-center justify-center">
                         <div className="w-12 h-12 rounded-full bg-[#EDF0E4] text-[#546B41] flex items-center justify-center mb-3 font-bold text-lg">
                           ▤
@@ -803,7 +984,7 @@ export default function OrdersPage() {
                         <p className="text-sm font-medium text-[#2F3A22] mb-1">No orders found</p>
                         <p className="text-xs text-[#8A9270] mb-4">Get started by creating your first self-ship order.</p>
                         <button
-                          onClick={() => setDrawerOpen(true)}
+                          onClick={() => { setEditOrderId(null); setDrawerOpen(true); }}
                           className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-xs font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
                         >
                           + Create Order
@@ -838,9 +1019,6 @@ export default function OrdersPage() {
                         <TableCell>
                           <div className="font-mono-nb font-semibold text-[#2F3A22] text-xs">#{o.mozopost_order_id}</div>
                           <div className="text-[11px] text-[#8A9270] mt-1">Group: {o.id.slice(0, 6)}</div>
-                          <div className="inline-block mt-1.5 text-[10px] color-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded px-1.5 py-0.5 font-mono-nb">
-                            pira surat-500
-                          </div>
                         </TableCell>
                         <TableCell>
                           <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${payClass}`}>
@@ -885,6 +1063,19 @@ export default function OrdersPage() {
                           <div className="text-xs text-[#6B7556] font-mono-nb">
                             {new Date(o.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}
                           </div>
+                        </TableCell>
+                        <TableCell align="right">
+                          {o.status === 'unprocessed' && (
+                            <button
+                              onClick={() => {
+                                setEditOrderId(o.id);
+                                setDrawerOpen(true);
+                              }}
+                              className="text-xs font-semibold text-[#546B41] hover:text-[#2F3A22] transition-colors border border-[#CBD7B5] hover:border-[#546B41] bg-white rounded-md px-3 py-1.5"
+                            >
+                              Edit
+                            </button>
+                          )}
                         </TableCell>
                       </TableRow>
                     );

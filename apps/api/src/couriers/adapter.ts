@@ -23,6 +23,8 @@ export interface BookingInput {
   originName?: string;
   originPhone?: string;
   originAddress?: string;
+  originCity?: string;
+  originState?: string;
   package: {
     weight: number;
   };
@@ -83,8 +85,8 @@ export class CourierAdapter {
             name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '')}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '')}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
             phone: input.originPhone || '9999999999', 
             address_line1: input.originAddress || 'Warehouse', 
-            city: 'City', 
-            state: 'State', 
+            city: input.originCity || 'City', 
+            state: input.originState || 'State', 
             pincode: input.originPincode, 
             country: 'India' 
           },

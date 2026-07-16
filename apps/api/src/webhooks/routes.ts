@@ -184,3 +184,76 @@ webhooksRouter.post(
     res.json({ success: true, message: 'Delhivery Webhook processed' });
   })
 );
+
+/**
+ * Normalization Engine: XpressBees
+ */
+function normalizeXpressBeesStatus(rawStatus: string): string {
+  const statusMap: Record<string, string> = {
+    'Manifested': 'manifested',
+    'Picked Up': 'picked_up',
+    'In Transit': 'in_transit',
+    'Out For Delivery': 'out_for_delivery',
+    'Delivered': 'delivered',
+    'RTO Initiated': 'rto_initiated',
+    'RTO Delivered': 'rto_delivered',
+    'Cancelled': 'cancelled'
+  };
+  return statusMap[rawStatus] || 'in_transit';
+}
+
+/**
+ * Endpoint for XpressBees to push real-time tracking updates.
+ * POST /api/v1/webhooks/xpressbees
+ */
+webhooksRouter.post(
+  '/xpressbees',
+  ah(async (req, res) => {
+    // XpressBees Payload structure typically includes awb/waybill and status
+    console.log('[WEBHOOK - XPRESSBEES] Raw Payload:', JSON.stringify(req.body, null, 2));
+    
+    // Attempt to extract standard fields (adjust based on actual payload structure)
+    const awb = req.body.awb || req.body.waybill || req.body.awb_number;
+    const status = req.body.status || req.body.current_status;
+    const location = req.body.location || req.body.current_location;
+    const reason = req.body.reason || req.body.ndr_reason;
+
+    if (!awb || !status) {
+       console.log('[WEBHOOK - XPRESSBEES] Missing AWB or Status in payload');
+       return res.status(200).json({ success: true, message: 'Payload received but missing awb/status' });
+    }
+
+    const unifiedStatus = normalizeXpressBeesStatus(status);
+    console.log(`[WEBHOOK - XPRESSBEES] Mapped status ${status} for AWB ${awb} to ${unifiedStatus}`);
+
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
+    if (!order) {
+       console.log(`[WEBHOOK - XPRESSBEES] No order found for AWB ${awb}`);
+       return res.status(200).json({ success: true, message: 'Order not found' });
+    }
+
+    await query(
+      `INSERT INTO tracking_events (order_id, status, location, description, source)
+       VALUES ($1,$2,$3,$4,'webhook')`,
+      [order.id, unifiedStatus, location || '', reason || status],
+    );
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+      unifiedStatus, status, order.id,
+    ]);
+
+    // Handle NDR
+    if (unifiedStatus === 'failed') {
+      const lastAttempt = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text as count FROM ndr_records WHERE order_id = $1`,
+        [order.id],
+      );
+      const attemptNumber = parseInt(lastAttempt?.count || '0', 10) + 1;
+      await query(
+        `INSERT INTO ndr_records (order_id, attempt_number, ndr_reason) VALUES ($1,$2,$3)`,
+        [order.id, attemptNumber, reason || 'Delivery Failed'],
+      );
+    }
+
+    res.json({ success: true, message: 'XpressBees Webhook processed' });
+  })
+);

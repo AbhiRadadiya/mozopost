@@ -11,6 +11,7 @@ const TEMPLATES = [
   { id: 4, name: "Shadowfax", desc: "COD amount highlighted" },
   { id: 5, name: "Shadowfax DS", desc: "Optimised for thermal" },
   { id: 6, name: "Ekart Prime", desc: "Premium template" },
+  { id: 7, name: "XpressBees", desc: "Official XpressBees design" },
 ];
 
 const PALETTE = [
@@ -52,6 +53,7 @@ export default function LabelsPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [couriers, setCouriers] = useState<any[]>([]);
+  const [courierTemplates, setCourierTemplates] = useState<Record<string, number>>({});
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadImageError, setUploadImageError] = useState("");
 
@@ -116,6 +118,7 @@ export default function LabelsPage() {
     Promise.all([api.get("/labels/settings"), api.get("/couriers")])
       .then(([settingsRes, couriersRes]) => {
         setSettings(settingsRes.data.settings);
+        setCourierTemplates(settingsRes.data.courier_templates || {});
         setCouriers(couriersRes.data.couriers || []);
       })
       .catch((err) => setError(apiErrorMessage(err)))
@@ -181,6 +184,17 @@ export default function LabelsPage() {
       setError(apiErrorMessage(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveCourierTemplate(courierCode: string, templateId: number) {
+    try {
+      await api.patch("/labels/settings/courier-template", { courierCode, templateId });
+      setCourierTemplates((p) => ({ ...p, [courierCode.toUpperCase()]: templateId }));
+      setSuccess(`Saved ${courierCode} template preference!`);
+      setTimeout(() => setSuccess(""), 3000);
+    } catch (err) {
+      setError(apiErrorMessage(err));
     }
   }
 
@@ -277,7 +291,6 @@ export default function LabelsPage() {
               <Barcode text="154858" />
             </div>
           </div>
-          {bottomImg}
           <div className="grid grid-cols-[1fr_40px_60px_60px] text-[9px] font-[700] border-b border-[#000]">
             <div className="p-[6px]">Product Name</div>
             <div className="p-[6px]">Qty.</div>
@@ -338,7 +351,6 @@ export default function LabelsPage() {
               <div className="p-[6px] text-center">1</div>
             </div>
           </div>
-          {bottomImg}
           <div className="mt-[16px] text-center">
             <Barcode text="CMDC0004156753" />
           </div>
@@ -390,7 +402,6 @@ export default function LabelsPage() {
               <div>Weight: 0.20 kg</div>
             </div>
           </div>
-          {bottomImg}
           <div className="grid grid-cols-[1fr_50px_36px_70px] text-[9px] font-[700] border-b border-[#000]">
             <div className="p-[6px] border-r border-[#000]">Product Name</div>
             <div className="p-[6px] border-r border-[#000]">SKU</div>
@@ -473,7 +484,6 @@ export default function LabelsPage() {
                 <div className="p-[5px] text-center">1</div>
               </div>
             </div>
-            {bottomImg}
             <div className="text-[10px] font-[700] mt-[9px]">
               Payment Mode: COD
             </div>
@@ -520,7 +530,6 @@ export default function LabelsPage() {
               </div>
             </div>
           </div>
-          {bottomImg}
           <div className="border border-[#000] mt-[12px]">
             <div className="grid grid-cols-[1fr_1.2fr_36px_60px] text-[9px] font-[700] text-center border-b border-[#000]">
               <div className="p-[5px] border-r border-[#000]">SKU</div>
@@ -583,7 +592,6 @@ export default function LabelsPage() {
           <div className="text-[10px] font-[700] text-center mt-[4px] border-b border-[#000] pb-[10px]">
             Ekart Prime - FSNC0016999522
           </div>
-          {bottomImg}
           <div className="border border-[#000] mt-[12px]">
             <div className="grid grid-cols-[1fr_36px_30px_54px_56px] text-[8px] font-[700] border-b border-[#000]">
               <div className="p-[5px] border-r border-[#000]">Product</div>
@@ -606,6 +614,78 @@ export default function LabelsPage() {
           </div>
           <div className="text-[7px] leading-[1.5] mt-[14px] border-t border-[#000] pt-[8px]">
             This is computer generated document, hence not required signature.
+          </div>
+        </div>
+      );
+    }
+    if (templateId === 7) {
+      // XpressBees
+      return (
+        <div className="w-[380px] h-[560px] bg-white border-[2px] border-[#000] text-black font-[Arial,sans-serif]">
+          <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
+            <div className="p-[12px] border-r-[2px] border-[#000] text-[16px] font-[800]">
+              {settings?.show_brand_name
+                ? settings.brand_name || "Herbal Products"
+                : "Herbal Products"}
+            </div>
+            <div className="p-[12px] text-center">
+              <div className="text-[17px] font-[800] tracking-[1px] mt-[4px]">
+                XpressBees
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
+            <div className="p-[12px] border-r-[2px] border-[#000] text-center">
+              <Barcode text="13630511683253" />
+            </div>
+            <div className="p-[12px] text-center flex flex-col justify-center">
+              <div className="text-[14px] font-[800]">CASH ON DELIVERY</div>
+              <div className="text-[16px] font-[800] mt-[6px]">Rs. 599.00</div>
+            </div>
+          </div>
+          <div className="grid grid-cols-[1.1fr_1fr] border-b-[2px] border-[#000] text-[10px]">
+            <div className="p-[10px] border-r-[2px] border-[#000] leading-[1.5]">
+              <div className="flex justify-between">
+                <span>Deliver To:</span>
+              </div>
+              <div className="font-[800] mt-[4px]">{name}</div>
+              <div className="font-[700]">Contact: {phone}</div>
+              <div className="font-[700] mt-[3px]">Address: {addr}</div>
+            </div>
+            <div className="p-[10px] leading-[1.7]">
+              <div>Order Id: 21017686</div>
+              <div>Ref./Invoice#: #1635</div>
+              <div>Date: 20-06-2026</div>
+              <div>Weight: 0.20 kg</div>
+            </div>
+          </div>
+          <div className="grid grid-cols-[1fr_50px_36px_70px] text-[9px] font-[700] border-b border-[#000]">
+            <div className="p-[6px] border-r border-[#000]">Product Name</div>
+            <div className="p-[6px] border-r border-[#000]">SKU</div>
+            <div className="p-[6px] border-r border-[#000]">Qty</div>
+            <div className="p-[6px] text-right">Price</div>
+          </div>
+          <div className="grid grid-cols-[1fr_50px_36px_70px] text-[9px] border-b border-[#000]">
+            <div className="p-[6px] border-r border-[#000] leading-[1.4]">
+              {product}
+            </div>
+            <div className="p-[6px] border-r border-[#000]"></div>
+            <div className="p-[6px] border-r border-[#000]">1</div>
+            <div className="p-[6px] text-right font-[700]">599.00</div>
+          </div>
+          <div className="grid grid-cols-[1fr_36px_70px] text-[9px] font-[700] border-b border-[#000]">
+            <div className="p-[6px] border-r border-[#000]">Total</div>
+            <div className="p-[6px] border-r border-[#000]">1</div>
+            <div className="p-[6px] text-right">Rs.599.00</div>
+          </div>
+          <div className="p-[10px] text-[10px] leading-[1.5]">
+            <div className="font-[800]">Return / Pickup:</div>
+            <div>
+              {settings?.show_brand_name
+                ? settings.brand_name || "Herbal Products"
+                : "Herbal Products"}
+            </div>
+            <div>B-113 Rajveer colony, Delhi 110096</div>
           </div>
         </div>
       );
@@ -667,7 +747,10 @@ export default function LabelsPage() {
           {/* Left Column - Template Selection */}
           <div>
             <div className="text-[13px] font-semibold mb-[10px] text-[#2F3A22]">
-              Choose a template
+              Choose a default fallback template
+            </div>
+            <div className="text-[12px] text-[#8A9270] mb-[12px] leading-[1.5]">
+              This template will be used if a specific courier template is not set below.
             </div>
             <div className="grid grid-cols-2 gap-[14px]">
               {TEMPLATES.map((t) => {
@@ -700,6 +783,32 @@ export default function LabelsPage() {
                     >
                       {t.name}
                     </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="text-[13px] font-semibold mt-[24px] mb-[10px] text-[#2F3A22]">
+              Courier-Specific Templates
+            </div>
+            <div className="text-[12px] text-[#8A9270] mb-[12px] leading-[1.5]">
+              Set a specific design for each courier. The correct label design will be automatically selected when printing based on the assigned courier.
+            </div>
+            <div className="flex flex-col gap-[10px]">
+              {couriers.map((c) => {
+                const currentTemplateId = courierTemplates[c.code.toUpperCase()] || settings?.template_id || 1;
+                return (
+                  <div key={c.code} className="flex items-center justify-between bg-white border border-[#E2D4B8] rounded-[8px] p-[12px]">
+                    <div className="font-semibold text-[13px] text-[#2F3A22]">{c.name}</div>
+                    <select
+                      value={currentTemplateId}
+                      onChange={(e) => saveCourierTemplate(c.code, parseInt(e.target.value, 10))}
+                      className="bg-[#FFF8EC] border border-[#E2D4B8] rounded-[6px] px-[8px] py-[6px] text-[12px] text-[#2F3A22] outline-none"
+                    >
+                      {TEMPLATES.map(t => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
                   </div>
                 );
               })}

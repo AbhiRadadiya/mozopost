@@ -97,4 +97,9 @@ export interface CourierProvider {
    * Required for D2C Aggregator models like Delhivery.
    */
   registerWarehouse?(warehouseId: string, address: Address, sellerName: string): Promise<boolean>;
+
+  /**
+   * Action an NDR (Non-Delivery Report) e.g., re-attempt or return to origin.
+   */
+  actionNdr?(awb: string, action: 'REATTEMPT' | 'RTO', instructions?: string): Promise<boolean>;
 }

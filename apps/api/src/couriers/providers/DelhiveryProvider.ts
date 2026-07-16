@@ -145,7 +145,7 @@ export class DelhiveryProvider implements CourierProvider {
         },
       ],
       pickup_location: {
-        name: order.pickup_address.name,
+        name: order.pickup_address.name.startsWith('MZP_') ? order.pickup_address.name : `MZP_${order.pickup_address.name.replace(/-/g, '')}`,
         add: order.pickup_address.address_line1,
         city: order.pickup_address.city,
         state: order.pickup_address.state,
@@ -170,7 +170,7 @@ export class DelhiveryProvider implements CourierProvider {
 
       const getErrorString = () => {
         const remarks = pkg?.remarks ? (typeof pkg.remarks === 'string' ? pkg.remarks : JSON.stringify(pkg.remarks)) : '';
-        return (pkg?.error || res.data?.rmk || remarks || '').toString().toLowerCase();
+        return (pkg?.error || remarks || res.data?.rmk || '').toString().toLowerCase();
       };
 
       // Delhivery aggregator model: auto-register the warehouse on first use.
@@ -393,6 +393,34 @@ export class DelhiveryProvider implements CourierProvider {
     } catch (err: any) {
       console.error(`[DELHIVERY] Failed to register warehouse ${warehouseName}:`, err.response?.data || err.message);
       return false;
+    }
+  }
+
+  async actionNdr(awb: string, action: 'REATTEMPT' | 'RTO', instructions?: string): Promise<boolean> {
+    try {
+      console.log(`[Delhivery] Actioning NDR for AWB: ${awb}, Action: ${action}`);
+      
+      // Delhivery API documentation for NDR action typically uses the /api/p/edit endpoint
+      // Adjust this according to the precise Delhivery/Aggregator API structure in use.
+      const payload = {
+        waybill: awb,
+        action: action === 'REATTEMPT' ? 'Reattempt' : 'Return',
+        instructions: instructions || (action === 'REATTEMPT' ? 'Customer wants re-attempt' : 'Customer refused')
+      };
+
+      const res = await axios.post(`${this.baseUrl}/api/p/edit/`, payload, {
+        headers: {
+          'Authorization': `Token ${this.apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 10000
+      });
+
+      console.log(`[Delhivery] NDR Action Response:`, res.data);
+      return res.data?.status === 'Success' || res.data?.status === true || res.status === 200;
+    } catch (err: any) {
+      console.error(`[Delhivery] NDR Action Error for AWB ${awb}:`, err.response?.data || err.message);
+      return false; // Or throw to let caller handle
     }
   }
 }

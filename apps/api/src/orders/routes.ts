@@ -45,7 +45,15 @@ const createOrderSchema = z.object({
     height: z.number().positive("Height must be positive").optional(),
     unit: z.string().optional(),
   }),
-  items: z.array(z.any()).optional(),
+  items: z.array(z.object({
+    name: z.string().min(1, "Product name is required"),
+    sku: z.string().optional(),
+    quantity: z.number().int().positive("Quantity must be at least 1"),
+    unit_price: z.number().min(0, "Unit price cannot be negative"),
+    tax_rate: z.number().min(0).optional(),
+    hsn_code: z.string().optional(),
+  })).optional(),
+  total_discount: z.number().min(0).optional().default(0),
   shipping: z.object({
     courier_id: z.string().uuid().nullable().optional(),
     service_type: z.string().optional(),
@@ -54,6 +62,42 @@ const createOrderSchema = z.object({
   metadata: z.any().optional(),
   warehouse_id: z.string().nullable().optional().transform(v => v === "" ? null : v),
 });
+
+ordersRouter.get(
+  '/counts',
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const rows = await query(`
+      SELECT status, COUNT(*) as count 
+      FROM orders 
+      WHERE seller_id = $1 
+      GROUP BY status
+    `, [sellerId]);
+
+    const counts: Record<string, number> = {};
+    let totalAll = 0;
+    for (const row of rows) {
+      const val = parseInt(row.count, 10);
+      counts[row.status] = val;
+      totalAll += val;
+    }
+    
+    // Group counts logic based on frontend groupings
+    const unprocessed = (counts['unprocessed'] || 0) + (counts['failed'] || 0);
+    const in_transit = (counts['picked'] || 0) + (counts['in_transit'] || 0);
+    const rto = (counts['rto_initiated'] || 0) + (counts['rto_in_transit'] || 0) + (counts['rto_delivered'] || 0);
+
+    const fullCounts = {
+      ...counts,
+      unprocessed,
+      in_transit,
+      rto,
+      all: totalAll
+    };
+
+    res.json({ counts: fullCounts });
+  })
+);
 
 ordersRouter.post(
   '/fraud-check',
@@ -105,6 +149,31 @@ ordersRouter.post(
 
 
 
+    let totalDiscount = dto.total_discount || 0;
+    let subtotal = 0;
+    let totalTax = 0;
+    let numPieces = 0;
+    let itemDescription = dto.notes || '';
+
+    if (dto.items && dto.items.length > 0) {
+      for (const item of dto.items) {
+        subtotal += item.unit_price * item.quantity;
+        totalTax += (item.unit_price * item.quantity * (item.tax_rate || 0)) / 100;
+        numPieces += item.quantity;
+      }
+      if (!itemDescription) {
+        itemDescription = dto.items.map(i => i.name).join(', ').substring(0, 500);
+      }
+    } else {
+      numPieces = 1;
+      // If no items provided, use the manually provided declared_value
+      subtotal = dto.declared_value; 
+    }
+
+    const declaredValue = (dto.items && dto.items.length > 0) 
+      ? Math.max(0, subtotal - totalDiscount + totalTax)
+      : dto.declared_value;
+
     const order = await withTransaction(async (client) => {
       const orderRes = await client.query(
         `INSERT INTO orders (
@@ -114,7 +183,7 @@ ordersRouter.post(
           warehouse_id, dead_weight_kg, length_cm, width_cm, height_cm, volumetric_weight_kg, billed_weight_kg,
           declared_value, num_pieces, item_description,
           courier_id, auto_allocated, base_freight, cod_charge, margin_applied, total_freight, cod_amount,
-          fraud_score, fraud_flags
+          fraud_score, fraud_flags, total_discount, total_tax
         ) VALUES (
           $1,$2,'unprocessed',$3,
           $4,$5,$6,
@@ -122,19 +191,29 @@ ordersRouter.post(
           $12,$13,$14,$15,$16,$17,$18,
           $19,$20,$21,
           $22,$23,$24,$25,$26,$27,$28,
-          $29,$30
+          $29,$30,$31,$32
         ) RETURNING *`,
         [
           sellerId, dto.order_reference || null, dto.payment_mode,
           dto.customer.name, dto.customer.phone, dto.customer.email || null,
           dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
           dto.warehouse_id || null, deadWeightKg, lengthCm || null, widthCm || null, heightCm || null, volWeight, billedWeight,
-          dto.declared_value, dto.items ? dto.items.length || 1 : 1, dto.notes || null,
+          declaredValue, numPieces, itemDescription || null,
           null, false, 0, 0, 0, 0, dto.cod_amount,
-          fraud.score, JSON.stringify(fraud.flags),
+          fraud.score, JSON.stringify(fraud.flags), totalDiscount, totalTax
         ],
       );
       const newOrder = orderRes.rows[0];
+
+      if (dto.items && dto.items.length > 0) {
+        for (const item of dto.items) {
+          await client.query(
+            `INSERT INTO order_items (order_id, name, sku, quantity, unit_price, tax_rate, hsn_code, weight_kg)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 0)`,
+            [newOrder.id, item.name, item.sku || 'UNKNOWN', item.quantity, item.unit_price, item.tax_rate || 0, item.hsn_code || null]
+          );
+        }
+      }
 
       return newOrder;
     });
@@ -254,10 +333,26 @@ ordersRouter.post(
           ? (order.length_cm * order.width_cm * order.height_cm) / 5000 : 0;
         const billedWeight = Math.max(parseFloat(order.dead_weight_kg || '0'), volWeight);
 
-        const warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string }>(
-          `SELECT id, pincode, name, contact_phone, address_line1 FROM warehouses WHERE id = $1`, [order.warehouse_id || null]
-        );
-        const originPincode = warehouseRes?.pincode || '110001';
+        let warehouseRes = null;
+        if (order.warehouse_id) {
+          warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(
+            `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`, [order.warehouse_id]
+          );
+        }
+
+        if (!warehouseRes) {
+          warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(
+            `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE seller_id = $1 AND is_active=true ORDER BY is_default DESC, created_at DESC LIMIT 1`, 
+            [sellerId]
+          );
+        }
+
+        if (!warehouseRes) {
+          results.push({ orderId, success: false, message: 'Please add a warehouse first before you can ship the order.' });
+          continue;
+        }
+
+        const originPincode = warehouseRes.pincode;
 
         const rate = await autoAllocateCourier(sellerId, originPincode, order.consignee_pincode, billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'));
         if (!rate) {
@@ -309,10 +404,12 @@ ordersRouter.post(
             postal_code: order.consignee_pincode,
           },
           originPincode: originPincode,
-          warehouseId: warehouseRes?.id,
-          originName: warehouseRes?.name,
-          originPhone: warehouseRes?.contact_phone,
-          originAddress: warehouseRes?.address_line1,
+          warehouseId: warehouseRes.id,
+          originName: warehouseRes.name,
+          originPhone: warehouseRes.contact_phone,
+          originAddress: warehouseRes.address_line1,
+          originCity: warehouseRes.city,
+          originState: warehouseRes.state,
           package: {
             weight: billedWeight,
           },
@@ -515,7 +612,103 @@ ordersRouter.get(
     );
     if (!order) throw new ApiError(404, 'Order not found');
     const events = await query(`SELECT * FROM tracking_events WHERE order_id = $1 ORDER BY event_timestamp ASC`, [order.id]);
-    res.json({ order, trackingEvents: events });
+    const items = await query(`SELECT * FROM order_items WHERE order_id = $1 ORDER BY created_at ASC`, [order.id]);
+    res.json({ order: { ...order, items }, trackingEvents: events });
+  }),
+);
+
+ordersRouter.put(
+  '/:id',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const orderId = req.params.id;
+    
+    // Ensure order exists and is unprocessed
+    const existingOrder = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [orderId, sellerId]);
+    if (!existingOrder) throw new ApiError(404, 'Order not found');
+    if (existingOrder.status !== 'unprocessed') {
+      throw new ApiError(422, `Cannot edit order in status: ${existingOrder.status}`);
+    }
+
+    const dto = createOrderSchema.parse(req.body);
+
+    const lengthCm = dto.package.length;
+    const widthCm = dto.package.width;
+    const heightCm = dto.package.height;
+    const deadWeightKg = dto.package.weight;
+
+    const volWeight = lengthCm && widthCm && heightCm
+      ? (lengthCm * widthCm * heightCm) / 5000
+      : 0;
+    const billedWeight = Math.max(deadWeightKg, volWeight);
+
+    let totalDiscount = dto.total_discount || 0;
+    let subtotal = 0;
+    let totalTax = 0;
+    let numPieces = 0;
+    let itemDescription = dto.notes || '';
+
+    if (dto.items && dto.items.length > 0) {
+      for (const item of dto.items) {
+        subtotal += item.unit_price * item.quantity;
+        totalTax += (item.unit_price * item.quantity * (item.tax_rate || 0)) / 100;
+        numPieces += item.quantity;
+      }
+      if (!itemDescription) {
+        itemDescription = dto.items.map(i => i.name).join(', ').substring(0, 500);
+      }
+    } else {
+      numPieces = 1;
+      subtotal = dto.declared_value; 
+    }
+
+    const declaredValue = (dto.items && dto.items.length > 0) 
+      ? Math.max(0, subtotal - totalDiscount + totalTax)
+      : dto.declared_value;
+
+    const updatedOrder = await withTransaction(async (client) => {
+      const orderRes = await client.query(
+        `UPDATE orders SET
+          payment_mode = $1,
+          consignee_name = $2, consignee_phone = $3, consignee_email = $4,
+          consignee_address1 = $5, consignee_address2 = $6, consignee_city = $7, consignee_state = $8, consignee_pincode = $9,
+          dead_weight_kg = $10, length_cm = $11, width_cm = $12, height_cm = $13, volumetric_weight_kg = $14, billed_weight_kg = $15,
+          declared_value = $16, num_pieces = $17, item_description = $18,
+          cod_amount = $19, total_discount = $20, total_tax = $21,
+          seller_order_id = $22
+        WHERE id = $23 AND seller_id = $24
+        RETURNING *`,
+        [
+          dto.payment_mode,
+          dto.customer.name, dto.customer.phone, dto.customer.email || null,
+          dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
+          deadWeightKg, lengthCm || null, widthCm || null, heightCm || null, volWeight, billedWeight,
+          declaredValue, numPieces, itemDescription || null,
+          dto.cod_amount, totalDiscount, totalTax,
+          dto.order_reference || null,
+          orderId, sellerId
+        ]
+      );
+      
+      const updOrder = orderRes.rows[0];
+
+      // Delete existing items and insert new ones
+      await client.query(`DELETE FROM order_items WHERE order_id = $1`, [orderId]);
+      
+      if (dto.items && dto.items.length > 0) {
+        for (const item of dto.items) {
+          await client.query(
+            `INSERT INTO order_items (order_id, name, sku, quantity, unit_price, tax_rate, hsn_code, weight_kg)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 0)`,
+            [orderId, item.name, item.sku || 'UNKNOWN', item.quantity, item.unit_price, item.tax_rate || 0, item.hsn_code || null]
+          );
+        }
+      }
+      return updOrder;
+    });
+
+    res.json({ order: updatedOrder, message: 'Order updated successfully' });
   }),
 );
 

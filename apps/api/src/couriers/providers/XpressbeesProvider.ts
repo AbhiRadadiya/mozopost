@@ -325,4 +325,25 @@ export class XpressbeesProvider implements CourierProvider {
       return [];
     }
   }
+
+  async actionNdr(awb: string, action: 'REATTEMPT' | 'RTO', instructions?: string): Promise<boolean> {
+    try {
+      console.log(`[Xpressbees] Actioning NDR for AWB: ${awb}, Action: ${action}`);
+      const xbAction = action === 'REATTEMPT' ? 're-attempt' : 'return';
+      
+      const payload = [{
+        awb: awb,
+        action: xbAction,
+        action_data: { remarks: instructions || '' }
+      }];
+      
+      const data = await this.authed('post', '/ndr/create', payload);
+      console.log(`[Xpressbees] NDR Action Response:`, data);
+      
+      return true; // Adjust based on actual API response format
+    } catch (err: any) {
+      console.error(`[Xpressbees] NDR Action Error for AWB ${awb}:`, err.message);
+      return false;
+    }
+  }
 }

@@ -56,6 +56,25 @@ export default function NdrPage() {
     );
   }
 
+  async function handleBulkAction(action: "reattempt" | "rto") {
+    if (selected.length === 0) return;
+    setLoading(true);
+    try {
+      const res = await api.post("/ndr/bulk-action", {
+        orderIds: selected,
+        action
+      });
+      if (res.data.failed > 0) {
+        setError(`Successfully processed ${res.data.processed} orders, but failed ${res.data.failed}. Check logs.`);
+      }
+      setSelected([]);
+      await load();
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setLoading(false);
+    }
+  }
+
   const ndrTabs = ["Failed Delivery", "Delivered", "Out For Delivery", "RTO"];
 
   return (
@@ -139,13 +158,13 @@ export default function NdrPage() {
           </span>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => alert("Initiating re-attempt for selected...")}
+              onClick={() => handleBulkAction('reattempt')}
               className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#546B41] rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer"
             >
               ↻ Re-attempt
             </button>
             <button
-              onClick={() => alert("Marking RTO for selected...")}
+              onClick={() => handleBulkAction('rto')}
               className="bg-white border border-[#E2D4B8] hover:border-[#B4623F] text-[#B4623F] rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer"
             >
               ↺ Mark RTO
