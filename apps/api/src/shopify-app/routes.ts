@@ -466,22 +466,39 @@ shopifyAppRouter.post(
         : 0;
     const billedWeight = Math.max(deadWeightKg, volWeight);
 
+    const isDevMode = process.env.MODE === 'dev';
+
     // 6. Rate & courier allocation
     let rate;
-    if (reqCourierId) {
-      rate = await calculateRate({
-        courierId:   reqCourierId,
-        sellerId,
-        weightKg:    billedWeight,
-        paymentMode: order.payment_mode,
-        codAmount:   parseFloat(order.cod_amount || '0'),
-      });
+    if (isDevMode) {
+      const dummyCourier = await queryOne<{ id: string, code: string }>(`SELECT id, code FROM couriers LIMIT 1`);
+      if (dummyCourier) {
+        rate = {
+          courierId: dummyCourier.id,
+          courierCode: dummyCourier.code,
+          baseFreight: 50,
+          codCharge: 0,
+          marginApplied: 10,
+          totalFreight: 60
+        };
+      }
     } else {
-      rate = await autoAllocateCourier(
-        sellerId, originPincode, order.consignee_pincode,
-        billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'),
-      );
+      if (reqCourierId) {
+        rate = await calculateRate({
+          courierId:   reqCourierId,
+          sellerId,
+          weightKg:    billedWeight,
+          paymentMode: order.payment_mode,
+          codAmount:   parseFloat(order.cod_amount || '0'),
+        });
+      } else {
+        rate = await autoAllocateCourier(
+          sellerId, originPincode, order.consignee_pincode,
+          billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'),
+        );
+      }
     }
+    
     if (!rate) throw new ApiError(422, 'No courier available for this route/weight combination.');
 
     // 7. Wallet check + deduction (in transaction)
@@ -554,22 +571,31 @@ shopifyAppRouter.post(
     });
 
     // 8. Book AWB with courier adapter
-    const adapter = getAdapter(rate.courierCode);
-    const booking = await adapter.book({
-      orderId:         order.id,
-      mozopostOrderId: order.mozopost_order_id,
-      customer: { name: order.consignee_name, phone: order.consignee_phone, email: order.consignee_email },
-      shipping_address: {
-        address_line_1: order.consignee_address1, address_line_2: order.consignee_address2,
-        city: order.consignee_city, state: order.consignee_state, postal_code: order.consignee_pincode,
-      },
-      originPincode, warehouseId: warehouse?.id, originName: warehouse?.name,
-      originPhone: warehouse?.contact_phone, originAddress: warehouse?.address_line1,
-      package: { weight: billedWeight },
-      payment_mode: order.payment_mode,
-      cod_amount:   parseFloat(order.cod_amount || '0'),
-      declared_value: parseFloat(order.declared_value || '0'),
-    });
+    let booking: any;
+    if (isDevMode) {
+      booking = {
+        success: true,
+        awbNumber: 'MOCK_AWB_' + Date.now(),
+        mock: true
+      };
+    } else {
+      const adapter = getAdapter(rate.courierCode);
+      booking = await adapter.book({
+        orderId:         order.id,
+        mozopostOrderId: order.mozopost_order_id,
+        customer: { name: order.consignee_name, phone: order.consignee_phone, email: order.consignee_email },
+        shipping_address: {
+          address_line_1: order.consignee_address1, address_line_2: order.consignee_address2,
+          city: order.consignee_city, state: order.consignee_state, postal_code: order.consignee_pincode,
+        },
+        originPincode, warehouseId: warehouse?.id, originName: warehouse?.name,
+        originPhone: warehouse?.contact_phone, originAddress: warehouse?.address_line1,
+        package: { weight: billedWeight },
+        payment_mode: order.payment_mode,
+        cod_amount:   parseFloat(order.cod_amount || '0'),
+        declared_value: parseFloat(order.declared_value || '0'),
+      });
+    }
 
     // 9. Handle booking result
     if (!booking.success) {
