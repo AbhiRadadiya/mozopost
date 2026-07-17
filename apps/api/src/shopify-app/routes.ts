@@ -251,6 +251,153 @@ shopifyAppRouter.post(
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 2B. CREATE BULK ORDERS API
+// POST /api/v1/shopify-app/orders/bulk
+// ─────────────────────────────────────────────────────────────────────────────
+const bulkOrderSchema = z.object({
+  orders: z.array(createOrderSchema).min(1, 'At least one order is required').max(100, 'Maximum 100 orders per request'),
+});
+
+shopifyAppRouter.post(
+  '/orders/bulk',
+  ah(async (req: ShopifyAppRequest, res: Response) => {
+    const store    = req.store!;
+    const sellerId = store.seller_id;
+    const dto      = bulkOrderSchema.parse(req.body);
+
+    const defaultWarehouse = await getDefaultWarehouse(sellerId);
+    let successfulCount = 0;
+    let failedCount = 0;
+    const results: any[] = [];
+
+    for (const orderDto of dto.orders) {
+      try {
+        // Idempotency check
+        const existing = await queryOne<{ id: string; mozopost_order_id: string; status: string }>(
+          `SELECT id, mozopost_order_id, status FROM orders
+           WHERE seller_id = $1 AND shopify_order_id = $2`,
+          [sellerId, orderDto.shopify_order_id],
+        );
+
+        if (existing) {
+          results.push({
+            shopify_order_id: orderDto.shopify_order_id,
+            success: true,
+            already_exists: true,
+            mozopost_order_id: existing.mozopost_order_id,
+            message: 'Order already exists in Mozopost',
+          });
+          successfulCount++;
+          continue;
+        }
+
+        // Resolve warehouse
+        let warehouseId = defaultWarehouse?.id || null;
+        if (orderDto.warehouse_id) {
+          const w = await queryOne<{ id: string }>(
+            `SELECT id FROM warehouses WHERE id = $1 AND seller_id = $2 AND is_active = true`,
+            [orderDto.warehouse_id, sellerId],
+          );
+          if (w) warehouseId = w.id;
+        }
+
+        const { weight: deadWeightKg, length: lengthCm, width: widthCm, height: heightCm } = orderDto.package;
+        const volWeight = lengthCm && widthCm && heightCm ? (lengthCm * widthCm * heightCm) / 5000 : 0;
+        const billedWeightKg = Math.max(deadWeightKg, volWeight);
+
+        const newOrder = await withTransaction(async client => {
+          const result = await client.query(
+            `INSERT INTO orders (
+              seller_id, shopify_order_id, seller_order_id, status, payment_mode,
+              consignee_name, consignee_phone, consignee_email,
+              consignee_address1, consignee_address2, consignee_city, consignee_state, consignee_pincode,
+              warehouse_id,
+              dead_weight_kg, length_cm, width_cm, height_cm, volumetric_weight_kg, billed_weight_kg,
+              declared_value, num_pieces, item_description,
+              cod_amount, channel
+            ) VALUES (
+              $1,$2,$3,'unprocessed',$4,
+              $5,$6,$7,
+              $8,$9,$10,$11,$12,
+              $13,
+              $14,$15,$16,$17,$18,$19,
+              $20,$21,$22,
+              $23,'shopify'
+            ) RETURNING id, mozopost_order_id`,
+            [
+              sellerId,
+              orderDto.shopify_order_id,
+              orderDto.shopify_order_name || orderDto.shopify_order_id,
+              orderDto.payment_mode,
+              orderDto.customer.name, orderDto.customer.phone, orderDto.customer.email || null,
+              orderDto.shipping_address.address_line_1, orderDto.shipping_address.address_line_2 || null,
+              orderDto.shipping_address.city, orderDto.shipping_address.state, orderDto.shipping_address.postal_code,
+              warehouseId,
+              deadWeightKg, lengthCm || null, widthCm || null, heightCm || null, volWeight, billedWeightKg,
+              orderDto.declared_value,
+              orderDto.items ? (orderDto.items.length || 1) : 1,
+              orderDto.notes || null,
+              orderDto.cod_amount,
+            ],
+          );
+          const order = result.rows[0];
+
+          if (orderDto.items && orderDto.items.length > 0) {
+            for (const item of orderDto.items) {
+              await client.query(
+                `INSERT INTO order_items (order_id, sku, name, quantity, unit_price, weight_kg)
+                 VALUES ($1,$2,$3,$4,$5,$6)`,
+                [
+                  order.id,
+                  item.sku || 'UNKNOWN',
+                  item.name || item.title || 'Product',
+                  item.quantity || 1,
+                  item.price || item.unit_price || 0,
+                  (item.grams || 0) / 1000,
+                ],
+              );
+            }
+          }
+          return order;
+        });
+
+        results.push({
+          shopify_order_id: orderDto.shopify_order_id,
+          success: true,
+          mozopost_order_id: newOrder.mozopost_order_id,
+          message: 'Order created successfully',
+        });
+        successfulCount++;
+      } catch (err: any) {
+        results.push({
+          shopify_order_id: orderDto.shopify_order_id,
+          success: false,
+          message: err.message || 'Failed to create order',
+        });
+        failedCount++;
+      }
+    }
+
+    if (successfulCount > 0) {
+      await query(
+        `UPDATE store_integrations SET total_imported = total_imported + $1, last_sync_at = NOW() WHERE id = $2`,
+        [successfulCount, store.id],
+      );
+    }
+
+    res.status(201).json({
+      success: true,
+      summary: {
+        total: dto.orders.length,
+        successful: successfulCount,
+        failed: failedCount,
+      },
+      results,
+    });
+  }),
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 3. UPDATE ORDER API
 // PUT /api/v1/shopify-app/orders/:shopifyOrderId
 // ─────────────────────────────────────────────────────────────────────────────
