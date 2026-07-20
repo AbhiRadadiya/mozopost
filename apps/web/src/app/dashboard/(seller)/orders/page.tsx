@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { api, apiErrorMessage } from '@/lib/api';
 import { Snackbar, Alert, Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from '@mui/material';
 import { Field, Input } from '@/components/ui';
@@ -692,9 +693,10 @@ function AddOrderDrawer({ open, onClose, onSuccess, couriers, editOrderId }: {
    Main Orders Page
    ───────────────────────────────────────────────────────── */
 export default function OrdersPage() {
+  const searchParams = useSearchParams();
   const [orders, setOrders]     = useState<any[]>([]);
   const [meta, setMeta]         = useState<any>(null);
-  const [status, setStatus]     = useState('unprocessed');
+  const [status, setStatus]     = useState(() => searchParams.get('tab') || 'unprocessed');
   const [search, setSearch]     = useState('');
   const [page, setPage]         = useState(1);
   const [loading, setLoading]   = useState(true);

@@ -146,6 +146,12 @@ export default function DashboardLayout({
   const [apiWalletBalance, setApiWalletBalance] = useState<number | null>(null);
 
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const impersonateToken = searchParams.get("impersonate");
+    if (impersonateToken) {
+      localStorage.setItem("mozopost_access_token", impersonateToken);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
     fetchMe();
   }, [fetchMe]);
 

@@ -3,21 +3,52 @@
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
+  BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
+
+/* ── Brand palette ── */
+const B = {
+  olive:  "#546B41",
+  deep:   "#2F3A22",
+  sage:   "#99AD7A",
+  tint:   "#EDF0E4",
+  cream:  "#FFF8EC",
+  sand:   "#EADFC8",
+  warm:   "#B4623F",
+  muted:  "#8A9270",
+  border: "#E2D4B8",
+};
+
+/* ── Stat card ── */
+function StatCard({ label, value, accent, bg, border }: { label: string; value: string | number; accent?: string; bg?: string; border?: string; }) {
+  return (
+    <div style={{ background: bg || "#fff", borderRadius: 16, padding: "20px 22px", border: `1px solid ${border || B.border}`, display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ fontSize: 10, fontWeight: 700, color: accent || B.muted, textTransform: "uppercase", letterSpacing: ".1em" }}>{label}</div>
+      <div style={{ fontSize: 30, fontWeight: 800, color: accent || B.deep, fontVariantNumeric: "tabular-nums", letterSpacing: "-.02em" }}>{value}</div>
+    </div>
+  );
+}
+
+/* ── Custom PieChart label ── */
+function PieLabel({ cx, cy, midAngle, outerRadius, percent, name }: any) {
+  const RADIAN = Math.PI / 180;
+  const r = outerRadius + 28;
+  const x = cx + r * Math.cos(-midAngle * RADIAN);
+  const y = cy + r * Math.sin(-midAngle * RADIAN);
+  if (percent < 0.04) return null;
+  return (
+    <text x={x} y={y} fill={B.deep} textAnchor={x > cx ? "start" : "end"} dominantBaseline="central" fontSize={11} fontWeight={600}>
+      {`${name} ${(percent * 100).toFixed(0)}%`}
+    </text>
+  );
+}
 
 export default function ReportsPage() {
   const [shipments, setShipments] = useState<any>(null);
-  const [wallet, setWallet] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [wallet, setWallet]       = useState<any>(null);
+  const [loading, setLoading]     = useState(true);
+  const [error, setError]         = useState("");
 
   useEffect(() => {
     async function load() {
@@ -39,290 +70,204 @@ export default function ReportsPage() {
 
   if (loading)
     return (
-      <div className="p-8 text-center text-sm text-[#94A3B8]">
+      <div style={{ padding: 48, textAlign: "center", color: B.muted, fontSize: 14 }}>
         Loading reports...
       </div>
     );
   if (error)
     return (
-      <div className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B] flex items-center gap-3">
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.5"
-        >
-          <circle cx="12" cy="12" r="10" />
-          <path d="M12 8v4m0 4h.01" />
-        </svg>
-        {error}
+      <div style={{ padding: 16, borderRadius: 12, background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: 13, display: "flex", alignItems: "center", gap: 10 }}>
+        ⚠️ {error}
       </div>
     );
 
-  const s = shipments?.summary;
-  const w = wallet?.summary;
+  const s  = shipments?.summary;
+  const w  = wallet?.summary;
 
-  // Prepare chart data, ensuring chronological order (reverse the slice)
-  const chartData = (wallet?.monthly || []).slice(0, 6).reverse();
+  /* Monthly wallet chart — chronological order */
+  const monthlyData = (wallet?.monthly || []).slice(0, 6).reverse();
+
+  /* Delivery breakdown for PieChart */
+  const delivered    = s?.delivered ?? 0;
+  const rto          = s?.rto ?? 0;
+  const total        = s?.total ?? 0;
+  const inProgress   = Math.max(0, total - delivered - rto);
+  const pieData = [
+    { name: "Delivered", value: delivered,  color: B.olive },
+    { name: "RTO",       value: rto,        color: B.warm },
+    { name: "In Transit",value: inProgress, color: B.sage },
+  ].filter(d => d.value > 0);
+
+  /* Courier bar chart */
+  const courierData = (shipments?.byCourier || []).map((c: any) => ({
+    name: c.courier_name,
+    Orders: c.orders,
+    Delivered: c.delivered,
+  }));
 
   return (
-    <div className="animate-fade-up mx-auto">
-      <div className="flex items-center justify-between mb-8">
+    <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+      {/* ── Header ── */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 14 }}>
         <div>
-          <h1 className="text-2xl font-bold text-[#0F172A]">
-            Reports &amp; Analytics
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Key metrics and performance insights for your shipments.
-          </p>
+          <h1 style={{ fontSize: 24, fontWeight: 800, color: B.deep, letterSpacing: "-.03em", margin: 0 }}>Reports &amp; Analytics</h1>
+          <p style={{ fontSize: 13, color: B.muted, marginTop: 4 }}>Key metrics and performance insights for your shipments.</p>
         </div>
-        <button className="px-4 py-2 bg-white border border-[#E5E8EF] text-[#475569] text-xs font-semibold rounded-lg hover:bg-[#F8F9FB] hover:text-[#0F172A] transition-colors flex items-center gap-2 shadow-sm">
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-          >
-            <path d="M12 5v14M5 12l7 7 7-7" />
-          </svg>
+        <button style={{ display: "flex", alignItems: "center", gap: 7, padding: "8px 16px", background: "#fff", border: `1px solid ${B.border}`, borderRadius: 9, fontSize: 12, fontWeight: 600, color: B.deep, cursor: "pointer" }}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
           Export Report
         </button>
       </div>
 
-      <h2 className="text-sm font-bold text-[#0F172A] mb-4">
-        Shipment Overview
-      </h2>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-        <div className="bg-[#0F172A] text-white p-5 rounded-2xl shadow-sm border border-[#0F172A]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            Total Orders
-          </div>
-          <div className="text-3xl font-bold font-mono">{s?.total ?? "—"}</div>
+      {/* ── Shipment Overview KPIs ── */}
+      <div>
+        <div style={{ fontSize: 12, fontWeight: 700, color: B.muted, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 14 }}>Shipment Overview</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 14 }}>
+          <StatCard label="Total Orders"    value={s?.total ?? "—"}                  bg={B.deep}  border={B.deep}  accent="#fff" />
+          <StatCard label="Delivered"       value={s?.delivered ?? "—"}              bg={B.tint}  border={B.sand}  accent={B.olive} />
+          <StatCard label="RTO"             value={s?.rto ?? "—"}                    bg="#FEF2F2" border="#FECACA" accent="#B91C1C" />
+          <StatCard label="Delivery Rate"   value={`${s?.delivery_rate ?? "—"}%`}    bg="#fff"    border={B.border} accent={B.olive} />
+          <StatCard label="RTO Rate"        value={`${s?.rto_rate ?? "—"}%`}         bg="#FFF8F2" border="#F3C8C8" accent={B.warm} />
+          <StatCard label="Total Freight"   value={`₹${s?.total_freight?.toFixed(0) ?? "—"}`} />
+          <StatCard label="COD Volume"      value={`₹${s?.total_cod?.toFixed(0) ?? "—"}`} />
+          <StatCard label="NDR"             value={s?.ndr ?? "—"}                    bg={B.cream} border={B.sand}  accent={B.deep} />
         </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            Delivered
+      </div>
+
+      {/* ── Charts Row 1: Trend + Donut ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 380px", gap: 20 }}>
+        {/* Shipment Trend Line Chart */}
+        <div style={{ background: "#fff", borderRadius: 16, border: `1px solid ${B.border}`, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${B.sand}`, background: B.cream }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: B.deep }}>Monthly Wallet Activity</div>
           </div>
-          <div className="text-3xl font-bold text-[#16A34A] font-mono">
-            {s?.delivered ?? "—"}
-          </div>
-        </div>
-        <div className="bg-[#FEF2F2] p-5 rounded-2xl shadow-sm border border-[#FECACA]">
-          <div className="text-[10px] font-bold text-[#991B1B] uppercase tracking-widest mb-1.5">
-            RTO
-          </div>
-          <div className="text-3xl font-bold text-[#991B1B] font-mono">
-            {s?.rto ?? "—"}
-          </div>
-        </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            Delivery Rate
-          </div>
-          <div className="text-3xl font-bold text-[#0F172A] font-mono">
-            {s?.delivery_rate ?? "—"}%
-          </div>
-        </div>
-        <div className="bg-[#FFFBEB] p-5 rounded-2xl shadow-sm border border-[#FEF08A]">
-          <div className="text-[10px] font-bold text-[#B45309] uppercase tracking-widest mb-1.5">
-            RTO Rate
-          </div>
-          <div className="text-3xl font-bold text-[#92400E] font-mono">
-            {s?.rto_rate ?? "—"}%
-          </div>
-        </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            Total Freight
-          </div>
-          <div className="text-3xl font-bold text-[#0F172A] font-mono">
-            ₹{s?.total_freight?.toFixed(0) ?? "—"}
+          <div style={{ padding: "20px", height: 260 }}>
+            {monthlyData.length === 0 ? (
+              <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: B.muted, fontSize: 13 }}>No data yet</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthlyData} margin={{ top: 0, right: 0, left: -20, bottom: 20 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={B.sand} />
+                  <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: B.muted }} dy={10} />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: B.muted }} dx={-10} />
+                  <Tooltip
+                    cursor={{ fill: B.tint }}
+                    contentStyle={{ borderRadius: 10, border: `1px solid ${B.border}`, fontSize: 12 }}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 10 }} />
+                  <Bar dataKey="credits" name="Credits (₹)" fill={B.olive}  radius={[5, 5, 0, 0]} maxBarSize={36} />
+                  <Bar dataKey="debits"  name="Debits (₹)"  fill={B.warm}   radius={[5, 5, 0, 0]} maxBarSize={36} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            COD Volume
+
+        {/* Delivery Breakdown Donut */}
+        <div style={{ background: "#fff", borderRadius: 16, border: `1px solid ${B.border}`, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${B.sand}`, background: B.cream }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: B.deep }}>Delivery Breakdown</div>
           </div>
-          <div className="text-3xl font-bold text-[#0F172A] font-mono">
-            ₹{s?.total_cod?.toFixed(0) ?? "—"}
+          <div style={{ padding: 20, height: 260, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            {pieData.length === 0 ? (
+              <div style={{ color: B.muted, fontSize: 13 }}>No data yet</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={pieData}
+                    cx="50%" cy="50%"
+                    innerRadius={55}
+                    outerRadius={85}
+                    paddingAngle={3}
+                    dataKey="value"
+                    labelLine={false}
+                    label={PieLabel}
+                  >
+                    {pieData.map((entry, i) => (
+                      <Cell key={i} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={{ borderRadius: 10, border: `1px solid ${B.border}`, fontSize: 12 }} />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
-        </div>
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1.5">
-            NDR
-          </div>
-          <div className="text-3xl font-bold text-[#4F46E5] font-mono">
-            {s?.ndr ?? "—"}
+          {/* Legend */}
+          <div style={{ borderTop: `1px solid ${B.sand}`, padding: "12px 20px", display: "flex", gap: 16, flexWrap: "wrap" }}>
+            {pieData.map(d => (
+              <div key={d.name} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: B.deep }}>
+                <span style={{ width: 10, height: 10, borderRadius: 3, background: d.color, flexShrink: 0 }} />
+                <span style={{ fontWeight: 600 }}>{d.name}</span>
+                <span style={{ color: B.muted }}>({d.value})</span>
+              </div>
+            ))}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* ── Charts Row 2: Courier bar chart + Wallet Summary ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
         {/* Courier Performance */}
-        <div className="bg-white rounded-2xl shadow-sm border border-[#E5E8EF] flex flex-col">
-          <div className="px-5 py-4 border-b border-[#E5E8EF] bg-[#F8F9FB] shrink-0">
-            <h2 className="text-sm font-bold text-[#0F172A]">
-              Courier Performance
-            </h2>
+        <div style={{ background: "#fff", borderRadius: 16, border: `1px solid ${B.border}`, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${B.sand}`, background: B.cream }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: B.deep }}>Courier Performance</div>
           </div>
-          <div className="overflow-x-auto flex-1">
-            <table className="w-full text-sm">
-              <thead className="border-b border-[#E5E8EF]">
-                <tr>
-                  <th className="px-5 py-3 text-left text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest">
-                    Courier
-                  </th>
-                  <th className="px-5 py-3 text-left text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest">
-                    Orders
-                  </th>
-                  <th className="px-5 py-3 text-left text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest">
-                    Delivered
-                  </th>
-                  <th className="px-5 py-3 text-left text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest">
-                    Freight ₹
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {shipments?.byCourier?.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={4}
-                      className="px-5 py-8 text-center text-[#94A3B8] text-sm"
-                    >
-                      No data available yet
-                    </td>
+          {courierData.length > 0 ? (
+            <div style={{ padding: 20, height: 240 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={courierData} layout="vertical" margin={{ top: 0, right: 20, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={B.sand} />
+                  <XAxis type="number" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: B.muted }} />
+                  <YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: B.deep }} width={80} />
+                  <Tooltip contentStyle={{ borderRadius: 10, border: `1px solid ${B.border}`, fontSize: 12 }} />
+                  <Bar dataKey="Orders"    fill={B.sand}  radius={[0, 4, 4, 0]} maxBarSize={14} />
+                  <Bar dataKey="Delivered" fill={B.olive} radius={[0, 4, 4, 0]} maxBarSize={14} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ background: B.cream }}>
+                    {["Courier","Orders","Delivered","Freight ₹"].map(h => (
+                      <th key={h} style={{ padding: "10px 18px", textAlign: "left", fontSize: 10, fontWeight: 700, color: B.muted, textTransform: "uppercase", letterSpacing: ".08em", borderBottom: `1px solid ${B.sand}` }}>{h}</th>
+                    ))}
                   </tr>
-                ) : (
-                  (shipments?.byCourier || []).map((c: any) => (
-                    <tr
-                      key={c.code}
-                      className="border-b border-[#F1F3F7] last:border-0 hover:bg-[#F8F9FB] transition-colors"
-                    >
-                      <td className="px-5 py-3.5 font-bold text-[#0F172A] text-xs">
-                        {c.courier_name}
-                      </td>
-                      <td className="px-5 py-3.5 font-mono text-xs font-medium text-[#475569]">
-                        {c.orders}
-                      </td>
-                      <td className="px-5 py-3.5 font-mono text-xs font-medium text-[#16A34A]">
-                        {c.delivered}
-                      </td>
-                      <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#0F172A]">
-                        ₹{c.freight?.toFixed(0)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  <tr><td colSpan={4} style={{ padding: "32px 18px", textAlign: "center", color: B.muted, fontSize: 13 }}>No data available yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* Wallet Summary */}
-        <div className="bg-white rounded-2xl shadow-sm border border-[#E5E8EF]">
-          <div className="px-5 py-4 border-b border-[#E5E8EF] bg-[#F8F9FB]">
-            <h2 className="text-sm font-bold text-[#0F172A]">Wallet Summary</h2>
+        <div style={{ background: "#fff", borderRadius: 16, border: `1px solid ${B.border}`, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${B.sand}`, background: B.cream }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: B.deep }}>Wallet Summary</div>
           </div>
-          <div className="p-5 border-b border-[#E5E8EF]">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="bg-[#EEF2FF] p-4 rounded-xl border border-[#C7D2FE]">
-                <div className="text-[10px] font-bold text-[#4F46E5] uppercase tracking-widest mb-1">
-                  Total Credits
-                </div>
-                <div className="text-xl font-bold text-[#3730A3] font-mono">
-                  ₹{w?.total_credits?.toFixed(0) ?? "—"}
-                </div>
+          <div style={{ padding: 20 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              <div style={{ background: B.tint, border: `1px solid ${B.sand}`, borderRadius: 12, padding: "14px 16px" }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: B.olive, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 6 }}>Total Credits</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: B.olive }}>₹{w?.total_credits?.toFixed(0) ?? "—"}</div>
               </div>
-              <div className="bg-[#FEF2F2] p-4 rounded-xl border border-[#FECACA]">
-                <div className="text-[10px] font-bold text-[#EF4444] uppercase tracking-widest mb-1">
-                  Total Debits
-                </div>
-                <div className="text-xl font-bold text-[#991B1B] font-mono">
-                  ₹{w?.total_debits?.toFixed(0) ?? "—"}
-                </div>
+              <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 12, padding: "14px 16px" }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: "#B91C1C", textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 6 }}>Total Debits</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: "#991B1B" }}>₹{w?.total_debits?.toFixed(0) ?? "—"}</div>
               </div>
-              <div className="bg-[#F8F9FB] p-4 rounded-xl border border-[#E5E8EF]">
-                <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1">
-                  Refunds
-                </div>
-                <div className="text-xl font-bold text-[#0F172A] font-mono">
-                  ₹{w?.total_refunds?.toFixed(0) ?? "—"}
-                </div>
+              <div style={{ background: B.cream, border: `1px solid ${B.sand}`, borderRadius: 12, padding: "14px 16px" }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: B.muted, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 6 }}>Refunds</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: B.deep }}>₹{w?.total_refunds?.toFixed(0) ?? "—"}</div>
               </div>
-              <div className="bg-[#F8F9FB] p-4 rounded-xl border border-[#E5E8EF]">
-                <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-1">
-                  Transactions
-                </div>
-                <div className="text-xl font-bold text-[#0F172A] font-mono">
-                  {w?.total_transactions ?? "—"}
-                </div>
+              <div style={{ background: B.cream, border: `1px solid ${B.sand}`, borderRadius: 12, padding: "14px 16px" }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: B.muted, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 6 }}>Transactions</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: B.deep }}>{w?.total_transactions ?? "—"}</div>
               </div>
             </div>
-          </div>
-          <div className="p-5 h-[340px]">
-            <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-widest mb-4">
-              Monthly Breakdown
-            </h3>
-            {chartData.length === 0 ? (
-              <div className="text-sm text-[#94A3B8]">No data yet</div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 0, right: 0, left: -20, bottom: 20 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="#F1F3F7"
-                  />
-                  <XAxis
-                    dataKey="month"
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fontSize: 11, fill: "#94A3B8" }}
-                    dy={10}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fontSize: 11, fill: "#94A3B8" }}
-                    dx={-10}
-                  />
-                  <Tooltip
-                    cursor={{ fill: "#F8F9FB" }}
-                    contentStyle={{
-                      borderRadius: "12px",
-                      border: "1px solid #E5E8EF",
-                      boxShadow: "0 10px 15px -3px rgb(0 0 0 / 0.1)",
-                    }}
-                  />
-                  <Legend
-                    iconType="circle"
-                    wrapperStyle={{ fontSize: "12px", paddingTop: "10px" }}
-                  />
-                  <Bar
-                    dataKey="credits"
-                    name="Credits (₹)"
-                    fill="#10B981"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={40}
-                  />
-                  <Bar
-                    dataKey="debits"
-                    name="Debits (₹)"
-                    fill="#EF4444"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={40}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
           </div>
         </div>
       </div>

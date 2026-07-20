@@ -27,10 +27,13 @@ export const env = {
 
   CREDENTIALS_ENCRYPTION_KEY: process.env.CREDENTIALS_ENCRYPTION_KEY || '',
 
-  // Payments
-  RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID || '',
-  RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET || '',
-  RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+
+  // Payments — PayU (Issue #9)
+  PAYU_KEY: process.env.PAYU_KEY || 'h4tpy0',
+  PAYU_SALT: process.env.PAYU_SALT || 'u1GxBwhOAEvXsJG7EWGhYtB2OuliPZz4',
+  PAYU_TEST_MODE: process.env.PAYU_TEST_MODE || 'true',
+  SELLER_FRONTEND_URL: process.env.SELLER_FRONTEND_URL || 'https://seller.mozopost.in',
+  API_BASE_URL: process.env.API_BASE_URL || 'https://api.mozopost.in',
 
   // SMS
   MSG91_AUTH_KEY: process.env.MSG91_AUTH_KEY || '',

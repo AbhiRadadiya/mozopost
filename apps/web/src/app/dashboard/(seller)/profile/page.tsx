@@ -42,6 +42,16 @@ export default function ProfilePage() {
   const [gstin, setGstin] = useState("");
   const [pan, setPan] = useState("");
 
+  // KYC Documents state (Issue #13)
+  const [aadhaarNumber, setAadhaarNumber] = useState("");
+  const [aadhaarFront, setAadhaarFront] = useState<File | null>(null);
+  const [aadhaarBack, setAadhaarBack]   = useState<File | null>(null);
+  const [aadhaarFrontPreview, setAadhaarFrontPreview] = useState("");
+  const [aadhaarBackPreview, setAadhaarBackPreview]   = useState("");
+  const [panNumber, setPanNumber] = useState("");
+  const [panFront, setPanFront] = useState<File | null>(null);
+  const [panFrontPreview, setPanFrontPreview] = useState("");
+
   // Bank Accounts form state
   const [bankAccountName, setBankAccountName] = useState("");
   const [bankAccountNumber, setBankAccountNumber] = useState("");
@@ -68,6 +78,25 @@ export default function ProfilePage() {
 
   // API Token state
   const [apiToken, setApiToken] = useState<string | null>(null);
+
+  // TPL Rate Card state (Issue #14)
+  const [showRateCard, setShowRateCard] = useState(false);
+  const [rateCards, setRateCards] = useState<any[]>([]);
+  const [rateCardLoading, setRateCardLoading] = useState(false);
+
+  async function loadRateCards() {
+    if (rateCards.length > 0) { setShowRateCard(prev => !prev); return; }
+    setRateCardLoading(true);
+    try {
+      const { data } = await api.get('/couriers/rate-cards');
+      setRateCards(data.rateCards || []);
+      setShowRateCard(true);
+    } catch (err) {
+      console.error('Failed to load rate cards:', err);
+    } finally {
+      setRateCardLoading(false);
+    }
+  }
 
   useEffect(() => {
     fetchMe();
@@ -112,11 +141,30 @@ export default function ProfilePage() {
     setError("");
     setSaved(false);
     try {
+      // Upload KYC docs if new files were selected
+      const uploadFile = async (file: File | null, field: string) => {
+        if (!file) return undefined;
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('type', field);
+        const res = await api.post('/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+        return res.data?.url;
+      };
+      const [aadhaarFrontUrl, aadhaarBackUrl, panFrontUrl] = await Promise.all([
+        uploadFile(aadhaarFront, 'aadhaar_front'),
+        uploadFile(aadhaarBack,  'aadhaar_back'),
+        uploadFile(panFront,     'pan_front'),
+      ]);
       await api.patch("/settings/profile", {
         business_name: companyName,
         phone_number: phone,
         gstin,
         pan,
+        aadhaar_number: aadhaarNumber || undefined,
+        ...(aadhaarFrontUrl ? { aadhaar_front_url: aadhaarFrontUrl } : {}),
+        ...(aadhaarBackUrl  ? { aadhaar_back_url:  aadhaarBackUrl  } : {}),
+        pan_number: panNumber || undefined,
+        ...(panFrontUrl ? { pan_front_url: panFrontUrl } : {}),
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -381,6 +429,106 @@ export default function ProfilePage() {
               />
             </div>
           </div>
+
+          {/* ── KYC Documents (Issue #13) ── */}
+          <div className="mt-[28px] pt-[24px] border-t border-[#EADFC8]">
+            <div className="text-[15px] font-semibold text-[#2F3A22]">KYC Documents <span className="text-[12px] font-normal text-[#8A9270]">(optional)</span></div>
+            <div className="text-[12px] text-[#8A9270] mt-[3px]">Your documents are encrypted and stored securely.</div>
+
+            {/* Aadhaar */}
+            <div className="mt-[20px]">
+              <div className="text-[13px] font-semibold text-[#2F3A22] mb-[12px]">Aadhaar Card</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
+                <div>
+                  <label className="block text-[12px] text-[#6B7556] mb-[8px]">Aadhaar Number</label>
+                  <input
+                    type="text"
+                    maxLength={14}
+                    placeholder="XXXX XXXX XXXX"
+                    value={aadhaarNumber}
+                    onChange={(e) => setAadhaarNumber(e.target.value.replace(/\D/g, '').replace(/(\d{4})/g, '$1 ').trim())}
+                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-[14px] mt-[14px]">
+                {/* Aadhaar Front */}
+                <div>
+                  <label className="block text-[12px] text-[#6B7556] mb-[8px]">Front Side *</label>
+                  <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ aadhaarFrontPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
+                    {aadhaarFrontPreview ? (
+                      <img src={aadhaarFrontPreview} alt="Aadhaar Front" className="w-full h-[90px] object-cover rounded-[6px]" />
+                    ) : (
+                      <>
+                        <span className="text-[22px]">📄</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                      </>
+                    )}
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) { setAadhaarFront(f); setAadhaarFrontPreview(URL.createObjectURL(f)); }
+                    }} />
+                  </label>
+                </div>
+                {/* Aadhaar Back */}
+                <div>
+                  <label className="block text-[12px] text-[#6B7556] mb-[8px]">Back Side *</label>
+                  <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ aadhaarBackPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
+                    {aadhaarBackPreview ? (
+                      <img src={aadhaarBackPreview} alt="Aadhaar Back" className="w-full h-[90px] object-cover rounded-[6px]" />
+                    ) : (
+                      <>
+                        <span className="text-[22px]">📄</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                      </>
+                    )}
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) { setAadhaarBack(f); setAadhaarBackPreview(URL.createObjectURL(f)); }
+                    }} />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* PAN */}
+            <div className="mt-[24px]">
+              <div className="text-[13px] font-semibold text-[#2F3A22] mb-[12px]">PAN Card</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
+                <div>
+                  <label className="block text-[12px] text-[#6B7556] mb-[8px]">PAN Number</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    placeholder="ABCDE1234F"
+                    value={panNumber}
+                    onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
+                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-[14px] mt-[14px]">
+                {/* PAN Front */}
+                <div>
+                  <label className="block text-[12px] text-[#6B7556] mb-[8px]">Front Side *</label>
+                  <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ panFrontPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
+                    {panFrontPreview ? (
+                      <img src={panFrontPreview} alt="PAN Front" className="w-full h-[90px] object-cover rounded-[6px]" />
+                    ) : (
+                      <>
+                        <span className="text-[22px]">🪪</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                      </>
+                    )}
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) { setPanFront(f); setPanFrontPreview(URL.createObjectURL(f)); }
+                    }} />
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -526,19 +674,64 @@ export default function ProfilePage() {
 
       {/* ── TPL PRIORITIES TAB (MANAGED SWAP/WRAP SYSTEM) ── */}
       {isTplTab && (
-        <div>
-          <div className="mt-[22px] max-w-[600px]">
+        <div className="flex flex-col items-center">
+          <div className="mt-[22px] w-full max-w-[600px]">
             {/* Forward TPL Priorities */}
-            <div>
+            <div className="text-center">
               <div className="text-[16px] font-semibold text-[#2F3A22]">TPL Priorities</div>
               <div className="text-[12px] text-[#8A9270] mt-[4px]">Order is tried with the first TPL; if it fails, the next is used</div>
               <button
-                onClick={() => router.push('/dashboard/rate-card')}
-                className="inline-block mt-[14px] bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-medium hover:bg-[#E0E7CE] cursor-pointer"
+                onClick={loadRateCards}
+                disabled={rateCardLoading}
+                className="inline-flex items-center gap-[8px] mt-[14px] bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-medium hover:bg-[#E0E7CE] cursor-pointer disabled:opacity-60"
               >
-                View Shipping Rates
+                {rateCardLoading ? (
+                  <svg className="animate-spin w-[14px] h-[14px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
+                ) : (
+                  <span>{showRateCard ? "▲" : "▼"}</span>
+                )}
+                {showRateCard ? "Hide Shipping Rates" : "View Shipping Rates"}
               </button>
-              <div className="border border-[#EADFC8] rounded-[12px] p-[14px] mt-[14px] flex flex-col gap-[10px] bg-white">
+
+              {/* Inline Rate Card Table (Issue #14) */}
+              {showRateCard && (
+                <div className="mt-[14px] bg-white border border-[#E2D4B8] rounded-[12px] overflow-hidden text-left">
+                  <div className="bg-[#FAF4E6] border-b border-[#EADFC8] px-[16px] py-[12px] flex items-center justify-between">
+                    <div className="text-[13px] font-semibold text-[#2F3A22]">Shipping Rate Card</div>
+                    <div className="text-[11px] text-[#8A9270]">Rates per shipment (₹)</div>
+                  </div>
+                  {rateCards.length === 0 ? (
+                    <div className="py-[24px] text-center text-[13px] text-[#8A9270]">
+                      No rate cards configured yet. Contact support to set up your rates.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                        <thead>
+                          <tr style={{ background: "#FFF8EC" }}>
+                            {["Courier", "Zone", "0.5 kg", "1 kg", "2 kg", "5 kg"].map(h => (
+                              <th key={h} style={{ padding: "10px 14px", textAlign: "left", fontWeight: 700, color: "#8A9270", textTransform: "uppercase", letterSpacing: ".06em", fontSize: 10, borderBottom: "1px solid #EADFC8" }}>{h}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rateCards.map((rc: any, i: number) => (
+                            <tr key={i} style={{ borderBottom: "1px solid #F0E8D6" }}>
+                              <td style={{ padding: "10px 14px", fontWeight: 600, color: "#2F3A22" }}>{rc.courier_name}</td>
+                              <td style={{ padding: "10px 14px", color: "#6B7556" }}>{rc.zone || "All"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.base_rate ?? "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_1kg ?? "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_2kg ?? "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_5kg ?? "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="border border-[#EADFC8] rounded-[12px] p-[14px] mt-[14px] flex flex-col gap-[10px] bg-white text-left">
                 {tplList.map((t, index) => (
                   <div
                     key={t.id}
@@ -589,20 +782,6 @@ export default function ProfilePage() {
 
           </div>
 
-          <div className="flex justify-between mt-[30px]">
-            <button
-              onClick={() => setProfileTab("Bank Accounts")}
-              className="bg-white border border-[#E2D4B8] text-[#2F3A22] rounded-[8px] px-[18px] py-[10px] text-[13px] cursor-pointer"
-            >
-              ‹ Previous Section
-            </button>
-            <button
-              onClick={() => setProfileTab("Brand & Tracking Link")}
-              className="bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[18px] py-[10px] text-[13px] font-semibold cursor-pointer"
-            >
-              Next Section ›
-            </button>
-          </div>
         </div>
       )}
 

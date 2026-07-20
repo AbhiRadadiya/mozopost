@@ -81,6 +81,23 @@ export default function SellersPage() {
     }
   }
 
+  // Issue #15: Login as seller (impersonation)
+  async function handleLoginAsSeller() {
+    if (!selectedSeller) return;
+    try {
+      const { data } = await api.post(`/admin/merchants/${selectedSeller.id}/impersonate`);
+      const { token } = data;
+      // Store in sessionStorage so the seller panel can read it
+      sessionStorage.setItem('impersonation_token', token);
+      sessionStorage.setItem('impersonation_seller', selectedSeller.business_name);
+      // Open seller dashboard in a new tab, passing token via hash
+      const sellerUrl = process.env.NEXT_PUBLIC_SELLER_URL || window.location.origin;
+      window.open(`${sellerUrl}/dashboard?impersonate=${encodeURIComponent(token)}`, '_blank');
+    } catch (err) {
+      alert('Failed to impersonate seller: ' + (err as any)?.response?.data?.error || 'Unknown error');
+    }
+  }
+
   async function handleOnboardSubmit() {
     if (
       !onboardForm.businessName ||
@@ -432,7 +449,9 @@ export default function SellersPage() {
         footer={
           modal === "seller" ? (
             <div className="flex gap-[10px] justify-end w-full">
-              <button className="border border-[#E2D4B8] rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] bg-white transition-colors">
+              <button
+                onClick={handleLoginAsSeller}
+                className="border border-[#E2D4B8] rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] bg-white transition-colors hover:bg-[#FFF8EC] flex items-center gap-[7px]">
                 ↪ Login as seller
               </button>
               <button className="bg-[#B4623F] text-[#FFF8EC] rounded-[8px] px-[18px] py-[10px] text-[13px] font-semibold hover:bg-[#9A5132] transition-colors">

@@ -149,6 +149,57 @@ adminRouter.get(
   })
 );
 
+// ── Issue #15: Admin impersonation — Login as seller ──
+adminRouter.post(
+  '/merchants/:sellerId/impersonate',
+  ah(async (req: AuthedRequest, res) => {
+    const { sellerId } = req.params;
+    const row = await queryOne<{ user_id: string; email: string; role: string }>(
+      `SELECT u.id as user_id, u.email, u.role 
+       FROM sellers s 
+       JOIN users u ON u.id = s.user_id 
+       WHERE s.id = $1`,
+      [sellerId]
+    );
+    if (!row) throw new ApiError(404, 'Seller not found');
+
+    const { signAccessToken } = require('../auth/jwt');
+    const impersonationToken = signAccessToken({
+      sub: row.user_id,
+      email: row.email,
+      role: 'seller',
+      sellerId,
+      impersonatedBy: req.user!.sub,
+    });
+    // Short-lived token for impersonation (15 minutes override at sign time)
+    const jwt = require('jsonwebtoken');
+    const { env } = require('../config/env');
+    const shortToken = jwt.sign(
+      { sub: row.user_id, email: row.email, role: 'seller', sellerId, impersonatedBy: req.user!.sub },
+      env.JWT_SECRET,
+      { expiresIn: '15m' }
+    );
+
+    // Log this impersonation event for Master Admin auditing
+    await query(`
+      CREATE TABLE IF NOT EXISTS admin_impersonation_logs (
+        id SERIAL PRIMARY KEY,
+        admin_email VARCHAR(255) NOT NULL,
+        admin_user_id UUID NOT NULL,
+        seller_id UUID NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    
+    await query(`
+      INSERT INTO admin_impersonation_logs (admin_email, admin_user_id, seller_id)
+      VALUES ($1, $2, $3)
+    `, [req.user!.email, req.user!.sub, sellerId]);
+
+    res.json({ token: shortToken, email: row.email, sellerId });
+  })
+);
+
 adminRouter.patch(
   '/merchants/:sellerId/status',
   ah(async (req, res) => {
@@ -440,6 +491,20 @@ superAdminRouter.delete(
   ah(async (req, res) => {
     await query(`DELETE FROM couriers WHERE id = $1`, [req.params.id]);
     res.json({ message: 'Courier deleted' });
+  })
+);
+
+adminRouter.get(
+  '/impersonation-logs',
+  ah(async (req, res) => {
+    const rows = await query(`
+      SELECT l.*, s.business_name 
+      FROM admin_impersonation_logs l
+      LEFT JOIN sellers s ON s.id = l.seller_id
+      ORDER BY l.created_at DESC
+      LIMIT 100
+    `);
+    res.json({ logs: rows });
   })
 );
 
