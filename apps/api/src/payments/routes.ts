@@ -5,7 +5,6 @@ import { query, queryOne, withTransaction } from '../db/pool';
 import { env } from '../config/env';
 
 export const paymentsRouter = Router();
-paymentsRouter.use(requireAuth);
 
 /* ──────────────────────────────────────────────────────────
    PayU Test Credentials (Issue #9)
@@ -55,6 +54,7 @@ function verifyPayUHash(body: any): boolean {
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
   '/payu/initiate',
+  requireAuth,
   ah(async (req: AuthedRequest, res) => {
     const { amount } = req.body;
     if (!amount || isNaN(amount) || Number(amount) <= 0) {
@@ -119,7 +119,12 @@ paymentsRouter.post(
 
     const returnScript = (msg: string) => `
       <script>
-        window.parent.postMessage('${msg}', '*');
+        if (window.opener) {
+          window.opener.postMessage('${msg}', '*');
+          window.close();
+        } else if (window.parent) {
+          window.parent.postMessage('${msg}', '*');
+        }
       </script>
     `;
 
@@ -166,7 +171,12 @@ paymentsRouter.post(
   ah(async (req, res) => {
     res.send(`
       <script>
-        window.parent.postMessage('payu_failure', '*');
+        if (window.opener) {
+          window.opener.postMessage('payu_failure', '*');
+          window.close();
+        } else if (window.parent) {
+          window.parent.postMessage('payu_failure', '*');
+        }
       </script>
     `);
   })
@@ -208,6 +218,7 @@ paymentsRouter.post(
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
   '/cod/initiate',
+  requireAuth,
   ah(async (req: AuthedRequest, res) => {
     const { amount, accountNumber, ifsc, accountName } = req.body;
     if (!amount || !accountNumber || !ifsc) {

@@ -17,21 +17,22 @@ export function AddMoneyModal({
   const payuFormRef               = useRef<HTMLFormElement>(null);
   const [payuData, setPayuData]   = useState<any>(null);
   const [payuUrl, setPayuUrl]     = useState<string>("");
-  const [showIframe, setShowIframe] = useState(false);
+  const [paymentStatus, setPaymentStatus] = useState<"input" | "loading" | "success" | "error">("input");
 
   const quickAmounts = [500, 1000, 2000, 5000];
 
-  // Listen for message from the iframe (when payment completes)
+  // Listen for message from the popup (when payment completes)
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
-      if (e.data === "payu_success" || e.data === "payu_failure") {
-        onClose();
-        window.location.reload();
+      if (e.data === "payu_success") {
+        setPaymentStatus("success");
+      } else if (e.data === "payu_failure") {
+        setPaymentStatus("error");
       }
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [onClose]);
+  }, []);
 
   async function handleProceed() {
     const amt = parseFloat(amount);
@@ -43,9 +44,12 @@ export function AddMoneyModal({
       const { data } = await api.post("/payments/payu/initiate", { amount: amt });
       setPayuData(data.formData);
       setPayuUrl(data.payuUrl);
-      setShowIframe(true);
-      // Wait for React to render the iframe and form, then submit
+      setPaymentStatus("loading");
+      // Wait for React to render the form, then submit it into the popup
       setTimeout(() => {
+        const left = window.screen.width / 2 - 300;
+        const top = window.screen.height / 2 - 350;
+        window.open("", "payu_popup", `width=600,height=700,left=${left},top=${top}`);
         if (payuFormRef.current) payuFormRef.current.submit();
       }, 200);
     } catch (err) {
@@ -59,11 +63,11 @@ export function AddMoneyModal({
     <Modal
       isOpen={open}
       onClose={() => {
-        if (!showIframe) onClose();
+        if (paymentStatus !== "loading") onClose();
       }}
-      width={showIframe ? "500px" : "460px"}
+      width={paymentStatus === "input" ? "460px" : "500px"}
       title={
-        !showIframe ? (
+        paymentStatus === "input" ? (
           <div className="flex gap-3 items-center">
             <div className="w-10 h-10 rounded-xl bg-[#546B41] flex items-center justify-center text-white shrink-0 shadow-sm">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -80,10 +84,10 @@ export function AddMoneyModal({
           </div>
         )
       }
-      subtitle={!showIframe ? "Funds are added instantly after payment" : "Please do not refresh the page"}
+      subtitle={paymentStatus === "input" ? "Funds are added instantly after payment" : paymentStatus === "loading" ? "Please do not refresh the page" : ""}
     >
       <div className="space-y-5">
-        {!showIframe ? (
+        {paymentStatus === "input" && (
           <>
             {/* Quick Select */}
             <div>
@@ -155,15 +159,62 @@ export function AddMoneyModal({
               256-bit SSL secured payments · PCI DSS compliant
             </div>
           </>
-        ) : (
-          <div className="w-full bg-white rounded-lg overflow-hidden border border-[#EADFC8]" style={{ height: "550px" }}>
-            <iframe name="payu_iframe" className="w-full h-full border-none" />
+        )}
+
+        {paymentStatus === "loading" && (
+          <div className="w-full flex flex-col items-center justify-center bg-white rounded-lg border border-[#EADFC8]" style={{ height: "400px" }}>
+            <svg className="animate-spin w-10 h-10 text-[#546B41] mb-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+              <path d="M12 2a10 10 0 0110 10" />
+            </svg>
+            <div className="text-[#2F3A22] font-semibold text-lg">Payment in Progress</div>
+            <div className="text-[#8A9270] text-sm mt-2 max-w-[280px] text-center">
+              Please complete the payment in the secure window that just opened. Do not close this modal.
+            </div>
           </div>
         )}
 
-        {/* Hidden PayU form — auto-submitted into iframe after API call */}
+        {paymentStatus === "error" && (
+          <div className="w-full flex flex-col items-center justify-center bg-[#FEF2F2] rounded-lg border border-[#FECACA] p-8 text-center" style={{ minHeight: "400px" }}>
+            <div className="w-16 h-16 rounded-full bg-[#FEE2E2] flex items-center justify-center text-[#DC2626] mb-5">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 8v4m0 4h.01" />
+              </svg>
+            </div>
+            <h3 className="text-xl font-bold text-[#991B1B] mb-2">Payment Failed</h3>
+            <p className="text-[#B91C1C] text-sm mb-6 max-w-[280px]">
+              We couldn't process your payment. Your card has not been charged. Please try again.
+            </p>
+            <button onClick={() => setPaymentStatus("input")}
+              className="px-6 py-2.5 rounded-xl bg-[#DC2626] text-white font-semibold text-sm hover:bg-[#B91C1C] transition-colors shadow-sm">
+              Try Again
+            </button>
+          </div>
+        )}
+
+        {paymentStatus === "success" && (
+          <div className="w-full flex flex-col items-center justify-center bg-[#F0FDF4] rounded-lg border border-[#BBF7D0] p-8 text-center" style={{ minHeight: "400px" }}>
+            <div className="w-16 h-16 rounded-full bg-[#DCFCE7] flex items-center justify-center text-[#16A34A] mb-5">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M22 11.08V12a10 10 0 11-5.93-9.14" />
+                <path d="M22 4L12 14.01l-3-3" />
+              </svg>
+            </div>
+            <h3 className="text-xl font-bold text-[#14532D] mb-2">Payment Successful!</h3>
+            <p className="text-[#166534] text-sm mb-6 max-w-[280px]">
+              ₹{Number(amount).toLocaleString("en-IN")} has been added to your Mozopost wallet successfully.
+            </p>
+            <button onClick={() => { onClose(); window.location.reload(); }}
+              className="px-6 py-2.5 rounded-xl bg-[#16A34A] text-white font-semibold text-sm hover:bg-[#15803D] transition-colors shadow-sm">
+              Done
+            </button>
+          </div>
+        )}
+
+        {/* Hidden PayU form — auto-submitted into popup after API call */}
         {payuData && (
-          <form ref={payuFormRef} target="payu_iframe" method="POST" action={payuUrl} style={{ display: "none" }}>
+          <form ref={payuFormRef} target="payu_popup" method="POST" action={payuUrl} style={{ display: "none" }}>
             {Object.entries(payuData).map(([k, v]) => (
               <input key={k} type="hidden" name={k} value={String(v)} />
             ))}

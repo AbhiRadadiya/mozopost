@@ -819,6 +819,54 @@ shopifyAppRouter.post(
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 5. CREATE BULK SHIPMENTS API
+// POST /api/v1/shopify-app/shipments/bulk
+// ─────────────────────────────────────────────────────────────────────────────
+const bulkShipmentSchema = z.object({
+  orderIds: z.array(z.string().uuid()).optional(),
+  shopifyOrderIds: z.array(z.string()).optional(),
+}).refine(data => (data.orderIds?.length || 0) + (data.shopifyOrderIds?.length || 0) > 0, {
+  message: "At least one of 'orderIds' or 'shopifyOrderIds' must be provided and not empty.",
+});
+
+shopifyAppRouter.post(
+  '/shipments/bulk',
+  ah(async (req: ShopifyAppRequest, res: Response) => {
+    const store = req.store!;
+    const sellerId = store.seller_id;
+    const dto = bulkShipmentSchema.parse(req.body);
+
+    const finalOrderIds = new Set<string>();
+
+    if (dto.orderIds && dto.orderIds.length > 0) {
+      dto.orderIds.forEach(id => finalOrderIds.add(id));
+    }
+
+    if (dto.shopifyOrderIds && dto.shopifyOrderIds.length > 0) {
+      const orderRows = await query<{ id: string }>(
+        `SELECT id FROM orders WHERE seller_id = $1 AND shopify_order_id = ANY($2)`,
+        [sellerId, dto.shopifyOrderIds]
+      );
+      orderRows.rows.forEach(r => finalOrderIds.add(r.id));
+    }
+
+    const { processBulkBook } = await import('../orders/services');
+    const results = await processBulkBook(sellerId, Array.from(finalOrderIds));
+
+    res.status(201).json({
+      success: true,
+      message: 'Bulk shipment processing completed',
+      summary: {
+        total: finalOrderIds.size,
+        successful: results.filter(r => r.success).length,
+        failed: results.filter(r => !r.success).length,
+      },
+      results,
+    });
+  }),
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 5. UPDATE SHIPMENT API
 // PUT /api/v1/shopify-app/shipments/:awbNumber
 // ─────────────────────────────────────────────────────────────────────────────

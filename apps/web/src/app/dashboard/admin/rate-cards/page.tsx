@@ -11,6 +11,11 @@ interface Courier {
   status: string;
 }
 
+interface Seller {
+  id: string;
+  business_name: string;
+}
+
 interface RateCard {
   id: string;
   courier_id: string;
@@ -73,6 +78,7 @@ function getCourierTheme(code: string, name: string) {
 export default function RateCardsPage() {
   const [rateCards, setRateCards] = useState<RateCard[]>([]);
   const [couriers, setCouriers] = useState<Courier[]>([]);
+  const [sellers, setSellers] = useState<Seller[]>([]);
   const [margins, setMargins] = useState<MarginSetting[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -85,6 +91,7 @@ export default function RateCardsPage() {
 
   // Form State
   const [formCourierId, setFormCourierId] = useState("");
+  const [formSellerId, setFormSellerId] = useState("ALL");
   const [formZoneTo, setFormZoneTo] = useState("ALL");
   const [formBaseRate, setFormBaseRate] = useState("");
   const [formAdditionalRate, setFormAdditionalRate] = useState("");
@@ -99,14 +106,16 @@ export default function RateCardsPage() {
     setLoading(true);
     setError("");
     try {
-      const [ratesRes, couriersRes, marginsRes] = await Promise.all([
+      const [ratesRes, couriersRes, marginsRes, sellersRes] = await Promise.all([
         api.get("/admin/rate-cards"),
         api.get("/couriers"),
         api.get("/admin/margins"),
+        api.get("/admin/merchants"),
       ]);
       setRateCards(ratesRes.data.rateCards || []);
       setCouriers(couriersRes.data.couriers || []);
       setMargins(marginsRes.data.margins || []);
+      setSellers(sellersRes.data.merchants || sellersRes.data || []);
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -160,6 +169,7 @@ export default function RateCardsPage() {
   function handleOpenCreate() {
     setEditingCard(null);
     setFormCourierId(couriers[0]?.id || "");
+    setFormSellerId("ALL");
     setFormZoneTo("ALL");
     setFormBaseRate("");
     setFormAdditionalRate("");
@@ -172,6 +182,7 @@ export default function RateCardsPage() {
   function handleOpenEdit(card: RateCard) {
     setEditingCard(card);
     setFormCourierId(card.courier_id);
+    setFormSellerId(card.seller_id || "ALL");
     setFormZoneTo(card.zone_to || "ALL");
     setFormBaseRate(card.base_rate);
     setFormAdditionalRate(card.additional_rate_per_kg);
@@ -205,6 +216,7 @@ export default function RateCardsPage() {
           codChargeFixed: codFixed,
           codChargePct: codPct,
           zoneTo: formZoneTo,
+          sellerId: formSellerId === "ALL" ? null : formSellerId,
         });
         setSuccessMsg("Rate card updated successfully.");
       } else {
@@ -216,6 +228,7 @@ export default function RateCardsPage() {
           codChargeFixed: codFixed,
           codChargePct: codPct,
           zoneTo: formZoneTo,
+          sellerId: formSellerId === "ALL" ? null : formSellerId,
         });
         setSuccessMsg("New rate card created successfully.");
       }
@@ -406,6 +419,25 @@ export default function RateCardsPage() {
         }
       >
         <form id="rate-card-form" onSubmit={handleSubmit} className="space-y-4">
+          {/* Seller Selection */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#8A9270] uppercase tracking-wider mb-1.5">
+              Seller
+            </label>
+            <select
+              value={formSellerId}
+              onChange={(e) => setFormSellerId(e.target.value)}
+              className="w-full bg-[#FAF4E6] border border-[#E2D4B8] rounded-lg px-3 py-2 text-sm text-[#2F3A22] outline-none focus:border-[#546B41] font-medium"
+            >
+              <option value="ALL">Global (All Sellers)</option>
+              {sellers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.business_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Courier Selection (only editable when creating) */}
           <div>
             <label className="block text-[11px] font-semibold text-[#8A9270] uppercase tracking-wider mb-1.5">

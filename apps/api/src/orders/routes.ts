@@ -9,6 +9,8 @@ import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 import { CourierFactory } from '../couriers/core/CourierFactory';
 
+import { processBulkBook } from './services';
+
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
 
@@ -314,138 +316,8 @@ ordersRouter.post(
     const sellerId = sellerIdOf(req);
     const { orderIds } = z.object({ orderIds: z.array(z.string().uuid()) }).parse(req.body);
 
-    const results = [];
-    
-    // Process sequentially to easily handle wallet state and external API limits
-    for (const orderId of orderIds) {
-      try {
-        const order = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [orderId, sellerId]);
-        if (!order) {
-          results.push({ orderId, success: false, message: 'Order not found' });
-          continue;
-        }
-        if (order.status !== 'unprocessed') {
-          results.push({ orderId, success: false, message: `Order is already ${order.status}` });
-          continue;
-        }
-
-        const volWeight = order.length_cm && order.width_cm && order.height_cm
-          ? (order.length_cm * order.width_cm * order.height_cm) / 5000 : 0;
-        const billedWeight = Math.max(parseFloat(order.dead_weight_kg || '0'), volWeight);
-
-        let warehouseRes = null;
-        if (order.warehouse_id) {
-          warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(
-            `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE id = $1`, [order.warehouse_id]
-          );
-        }
-
-        if (!warehouseRes) {
-          warehouseRes = await queryOne<{ id: string, pincode: string, name: string, contact_phone: string, address_line1: string, city: string, state: string }>(
-            `SELECT id, pincode, name, contact_phone, address_line1, city, state FROM warehouses WHERE seller_id = $1 AND is_active=true ORDER BY is_default DESC, created_at DESC LIMIT 1`, 
-            [sellerId]
-          );
-        }
-
-        if (!warehouseRes) {
-          results.push({ orderId, success: false, message: 'Please add a warehouse first before you can ship the order.' });
-          continue;
-        }
-
-        const originPincode = warehouseRes.pincode;
-
-        const rate = await autoAllocateCourier(sellerId, originPincode, order.consignee_pincode, billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'));
-        if (!rate) {
-          results.push({ orderId, success: false, message: 'No serviceable courier available by priority' });
-          continue;
-        }
-
-        // Check wallet
-        const wallet = await queryOne<{ id: string; balance: string; credit_outstanding: string }>(
-          `SELECT id, balance, COALESCE(credit_outstanding,0) AS credit_outstanding FROM wallets WHERE seller_id = $1`,
-          [sellerId],
-        );
-        if (!wallet) throw new ApiError(500, 'Wallet not found');
-
-        const balance = parseFloat(wallet.balance);
-        if (balance < rate.totalFreight) {
-          results.push({ orderId, success: false, message: 'Insufficient wallet balance' });
-          continue; // Simplification: assuming prepaid wallet for bulk to prevent complex credit loops
-        }
-
-        // Deduct wallet and assign courier
-        await withTransaction(async (client) => {
-          const balAfter = balance - rate.totalFreight;
-          await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
-          await client.query(
-            `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-             VALUES ($1,'debit',$2,$3,$4,$5,$6)`,
-            [wallet.id, rate.totalFreight, balance, balAfter, order.id, `Freight for bulk order ${order.mozopost_order_id}`],
-          );
-          await client.query(`UPDATE orders SET courier_id = $1, status = 'booked' WHERE id = $2`, [rate.courierId, order.id]);
-        });
-
-        // Book AWB
-        const adapter = getAdapter(rate.courierCode);
-
-        const booking = await adapter.book({
-          orderId: order.id,
-          mozopostOrderId: order.mozopost_order_id,
-          customer: {
-            name: order.consignee_name,
-            phone: order.consignee_phone,
-            email: order.consignee_email,
-          },
-          shipping_address: {
-            address_line_1: order.consignee_address1,
-            address_line_2: order.consignee_address2,
-            city: order.consignee_city,
-            state: order.consignee_state,
-            postal_code: order.consignee_pincode,
-          },
-          originPincode: originPincode,
-          warehouseId: warehouseRes.id,
-          originName: warehouseRes.name,
-          originPhone: warehouseRes.contact_phone,
-          originAddress: warehouseRes.address_line1,
-          originCity: warehouseRes.city,
-          originState: warehouseRes.state,
-          package: {
-            weight: billedWeight,
-          },
-          payment_mode: order.payment_mode,
-          cod_amount: parseFloat(order.cod_amount || '0'),
-          declared_value: parseFloat(order.declared_value || '0'),
-        });
-
-        if (!booking.success) {
-          // Revert if booking failed (refund)
-          await withTransaction(async (client) => {
-            await client.query(`UPDATE orders SET status = 'unprocessed', courier_id = NULL WHERE id = $1`, [order.id]);
-            const w2 = await client.query(`SELECT balance FROM wallets WHERE id = $1`, [wallet.id]);
-            const currBal = parseFloat(w2.rows[0].balance);
-            const refBalAfter = currBal + rate.totalFreight;
-            await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [refBalAfter, wallet.id]);
-            await client.query(
-              `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-               VALUES ($1,'credit',$2,$3,$4,$5,$6)`,
-              [wallet.id, rate.totalFreight, currBal, refBalAfter, order.id, `Refund: Bulk booking failed for ${order.mozopost_order_id}`],
-            );
-          });
-          results.push({ orderId, success: false, message: booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking' });
-        } else {
-          await query(`UPDATE orders SET status = 'booked', awb_number = $1 WHERE id = $2`, [booking.awbNumber, order.id]);
-
-          // Non-blocking: push fulfillment back to Shopify if this order came from Shopify
-          pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
-            .catch(err => console.error('[bulk-book] Shopify fulfillment push failed:', err));
-
-          results.push({ orderId, success: true, message: `AWB: ${booking.awbNumber}` });
-        }
-      } catch (err: any) {
-        results.push({ orderId, success: false, message: err.message || 'Internal error processing order' });
-      }
-    }
+    // Process bulk shipment using the shared service
+    const results = await processBulkBook(sellerId, orderIds);
     
     res.json({ results });
   })

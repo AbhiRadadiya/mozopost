@@ -332,10 +332,10 @@ adminRouter.get(
 adminRouter.put(
   '/rate-cards/:id',
   ah(async (req, res) => {
-    const { baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo } = req.body;
+    const { baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo, sellerId } = req.body;
     await query(
-      `UPDATE rate_cards SET base_rate=$1, additional_rate_per_kg=$2, cod_charge_fixed=$3, cod_charge_pct=$4, zone_to=$5 WHERE id=$6`,
-      [baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo || 'ALL', req.params.id],
+      `UPDATE rate_cards SET base_rate=$1, additional_rate_per_kg=$2, cod_charge_fixed=$3, cod_charge_pct=$4, zone_to=$5, seller_id=$6 WHERE id=$7`,
+      [baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo || 'ALL', sellerId || null, req.params.id],
     );
     res.json({ message: 'Rate card updated' });
   }),
