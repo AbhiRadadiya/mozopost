@@ -847,7 +847,7 @@ shopifyAppRouter.post(
         `SELECT id FROM orders WHERE seller_id = $1 AND shopify_order_id = ANY($2)`,
         [sellerId, dto.shopifyOrderIds]
       );
-      orderRows.rows.forEach(r => finalOrderIds.add(r.id));
+      orderRows.forEach(r => finalOrderIds.add(r.id));
     }
 
     const { processBulkBook } = await import('../orders/services');
