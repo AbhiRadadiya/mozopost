@@ -28,6 +28,38 @@ class CourierFactoryClass {
     if (!provider) {
       throw new Error(`Courier Provider for code '${code}' is not implemented or registered.`);
     }
+
+    if (process.env.NODE_ENV === 'development' || process.env.MOCK_COURIER === 'true') {
+      return {
+        providerCode: provider.providerCode,
+        async checkServiceability() {
+          return { is_serviceable: true };
+        },
+        async createShipment(order) {
+          return {
+            success: true,
+            awb_number: `MOCK_AWB_${Date.now()}_${Math.floor(Math.random()*1000)}`,
+            label_url: 'https://example.com/mock-label.pdf'
+          };
+        },
+        async trackShipment(awb) {
+          return {
+            awb_number: awb,
+            current_status: 'IN_TRANSIT',
+            location: 'Mock City',
+            timestamp: new Date().toISOString(),
+            raw_status: 'Mock tracking data'
+          };
+        },
+        async cancelShipment(awb) {
+          return true;
+        },
+        async registerWarehouse() {
+          return true;
+        }
+      } as CourierProvider;
+    }
+
     return provider;
   }
 
