@@ -45,7 +45,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
 
       const originPincode = warehouseRes.pincode;
 
-      const isDevMode = process.env.MODE === 'dev';
+      const isDevMode = process.env.MODE === 'dev' || process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'dev' || process.env.MOCK_COURIER === 'true';
       let rate;
 
       if (isDevMode) {

@@ -620,7 +620,7 @@ shopifyAppRouter.post(
         : 0;
     const billedWeight = Math.max(deadWeightKg, volWeight);
 
-    const isDevMode = process.env.MODE === 'dev';
+    const isDevMode = process.env.MODE === 'dev' || process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'dev' || process.env.MOCK_COURIER === 'true';
 
     // 6. Rate & courier allocation
     let rate;
