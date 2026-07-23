@@ -82,7 +82,7 @@ export class CourierAdapter {
           total_value: input.declared_value,
           dimensions: { length: 10, width: 10, height: 10, weight: Math.round(input.package.weight * 1000) },
           pickup_address: { 
-            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '')}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '')}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
+            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '').substring(0, 20)}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 20)}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
             phone: input.originPhone || '9999999999', 
             address_line1: input.originAddress || 'Warehouse', 
             city: input.originCity || 'City', 

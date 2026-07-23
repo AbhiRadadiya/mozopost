@@ -7,7 +7,12 @@ CREATE TABLE IF NOT EXISTS merchant_courier_access (
   UNIQUE(seller_id, courier_id)
 );
 
-CREATE TYPE margin_type AS ENUM ('fixed', 'percentage');
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'margin_type') THEN
+        CREATE TYPE margin_type AS ENUM ('fixed', 'percentage');
+    END IF;
+END$$;
 
 CREATE TABLE IF NOT EXISTS margin_settings (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
