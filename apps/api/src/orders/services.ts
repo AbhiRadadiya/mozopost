@@ -219,7 +219,13 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
         pushFulfillmentToShopify(order.id, booking.awbNumber!, rate.courierCode, rate.courierCode)
           .catch(err => console.error('[bulk-book] Shopify fulfillment push failed:', err));
 
-        results.push({ orderId, success: true, message: `AWB: ${booking.awbNumber}` });
+        results.push({ 
+          orderId, 
+          success: true, 
+          message: `AWB: ${booking.awbNumber}`,
+          tracking_number: booking.awbNumber,
+          courier: rate.courierName || rate.courierCode
+        });
       }
     } catch (err: any) {
       results.push({ orderId, success: false, message: err.message || 'Internal error processing order' });
