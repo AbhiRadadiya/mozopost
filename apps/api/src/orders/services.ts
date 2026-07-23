@@ -45,7 +45,25 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
 
       const originPincode = warehouseRes.pincode;
 
-      const rate = await autoAllocateCourier(sellerId, originPincode, order.consignee_pincode, billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'));
+      const isDevMode = process.env.MODE === 'dev';
+      let rate;
+
+      if (isDevMode) {
+        const dummyCourier = await queryOne<{ id: string, code: string }>(`SELECT id, code FROM couriers LIMIT 1`);
+        if (dummyCourier) {
+          rate = {
+            courierId: dummyCourier.id,
+            courierCode: dummyCourier.code,
+            baseFreight: 50,
+            codCharge: 0,
+            marginApplied: 10,
+            totalFreight: 60
+          };
+        }
+      } else {
+        rate = await autoAllocateCourier(sellerId, originPincode, order.consignee_pincode, billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'));
+      }
+
       if (!rate) {
         results.push({ orderId, success: false, message: 'No serviceable courier available by priority' });
         continue;
