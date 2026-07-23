@@ -139,37 +139,46 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
       });
 
       // Book AWB
-      const adapter = getAdapter(rate.courierCode);
+      let booking: any;
+      if (isDevMode) {
+        booking = {
+          success: true,
+          awbNumber: 'MOCK_AWB_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+          mock: true
+        };
+      } else {
+        const adapter = getAdapter(rate.courierCode);
 
-      const booking = await adapter.book({
-        orderId: order.id,
-        mozopostOrderId: order.mozopost_order_id,
-        customer: {
-          name: order.consignee_name,
-          phone: order.consignee_phone,
-          email: order.consignee_email,
-        },
-        shipping_address: {
-          address_line_1: order.consignee_address1,
-          address_line_2: order.consignee_address2,
-          city: order.consignee_city,
-          state: order.consignee_state,
-          postal_code: order.consignee_pincode,
-        },
-        originPincode: originPincode,
-        warehouseId: warehouseRes.id,
-        originName: warehouseRes.name,
-        originPhone: warehouseRes.contact_phone,
-        originAddress: warehouseRes.address_line1,
-        originCity: warehouseRes.city,
-        originState: warehouseRes.state,
-        package: {
-          weight: billedWeight,
-        },
-        payment_mode: order.payment_mode,
-        cod_amount: parseFloat(order.cod_amount || '0'),
-        declared_value: parseFloat(order.declared_value || '0'),
-      });
+        booking = await adapter.book({
+          orderId: order.id,
+          mozopostOrderId: order.mozopost_order_id,
+          customer: {
+            name: order.consignee_name,
+            phone: order.consignee_phone,
+            email: order.consignee_email,
+          },
+          shipping_address: {
+            address_line_1: order.consignee_address1,
+            address_line_2: order.consignee_address2,
+            city: order.consignee_city,
+            state: order.consignee_state,
+            postal_code: order.consignee_pincode,
+          },
+          originPincode: originPincode,
+          warehouseId: warehouseRes.id,
+          originName: warehouseRes.name,
+          originPhone: warehouseRes.contact_phone,
+          originAddress: warehouseRes.address_line1,
+          originCity: warehouseRes.city,
+          originState: warehouseRes.state,
+          package: {
+            weight: billedWeight,
+          },
+          payment_mode: order.payment_mode,
+          cod_amount: parseFloat(order.cod_amount || '0'),
+          declared_value: parseFloat(order.declared_value || '0'),
+        });
+      }
 
       if (!booking.success) {
         // Revert if booking failed (refund)
