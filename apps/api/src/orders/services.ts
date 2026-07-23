@@ -9,14 +9,16 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
   
   // Process sequentially to easily handle wallet state and external API limits
   for (const orderId of orderIds) {
+    let shopifyOrderId = null;
     try {
       const order = await queryOne<any>(`SELECT * FROM orders WHERE id = $1 AND seller_id = $2`, [orderId, sellerId]);
+      if (order && order.shopify_order_id) shopifyOrderId = order.shopify_order_id;
       if (!order) {
-        results.push({ orderId, success: false, message: 'Order not found' });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: 'Order not found' });
         continue;
       }
       if (order.status !== 'unprocessed') {
-        results.push({ orderId, success: false, message: `Order is already ${order.status}` });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: `Order is already ${order.status}` });
         continue;
       }
 
@@ -39,7 +41,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
       }
 
       if (!warehouseRes) {
-        results.push({ orderId, success: false, message: 'Please add a warehouse first before you can ship the order.' });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: 'Please add a warehouse first before you can ship the order.' });
         continue;
       }
 
@@ -65,7 +67,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
       }
 
       if (!rate) {
-        results.push({ orderId, success: false, message: 'No serviceable courier available by priority' });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: 'No serviceable courier available by priority' });
         continue;
       }
 
@@ -75,7 +77,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
         [sellerId],
       );
       if (!walletRes.length) {
-        results.push({ orderId, success: false, message: 'Wallet not found for seller' });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: 'Wallet not found for seller' });
         continue;
       }
 
@@ -94,7 +96,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
       }
 
       if (availableToSpend < rate.totalFreight) {
-        results.push({ orderId, success: false, message: `Insufficient wallet balance. Required ₹${rate.totalFreight.toFixed(2)}, available ₹${availableToSpend.toFixed(2)}.` });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: `Insufficient wallet balance. Required ₹${rate.totalFreight.toFixed(2)}, available ₹${availableToSpend.toFixed(2)}.` });
         continue;
       }
 
@@ -211,7 +213,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
             );
           }
         });
-        results.push({ orderId, success: false, message: booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking' });
+        results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: booking.error ? `[${rate.courierCode.toUpperCase()} API] ${booking.error}` : 'Courier API rejected booking' });
       } else {
         await query(`UPDATE orders SET status = 'booked', awb_number = $1 WHERE id = $2`, [booking.awbNumber, order.id]);
 
@@ -221,6 +223,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
 
         results.push({ 
           orderId, 
+          shopify_order_id: shopifyOrderId,
           success: true, 
           message: `AWB: ${booking.awbNumber}`,
           tracking_number: booking.awbNumber,
@@ -228,7 +231,7 @@ export async function processBulkBook(sellerId: string, orderIds: string[]): Pro
         });
       }
     } catch (err: any) {
-      results.push({ orderId, success: false, message: err.message || 'Internal error processing order' });
+      results.push({ orderId, shopify_order_id: shopifyOrderId, success: false, message: err.message || 'Internal error processing order' });
     }
   }
   
