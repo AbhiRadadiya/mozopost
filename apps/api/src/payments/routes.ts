@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Razorpay = require('razorpay');
 import { ah, requireAuth, ApiError, AuthedRequest } from '../middleware';
 import { query, queryOne, withTransaction } from '../db/pool';
 import { env } from '../config/env';
@@ -7,203 +9,229 @@ import { env } from '../config/env';
 export const paymentsRouter = Router();
 
 /* ──────────────────────────────────────────────────────────
-   PayU Test Credentials (Issue #9)
-   Key:  h4tpy0
-   Salt: u1GxBwhOAEvXsJG7EWGhYtB2OuliPZz4
+   Razorpay SDK — lazy getter so env is always fresh
    ────────────────────────────────────────────────────────── */
-const PAYU_KEY  = env.PAYU_KEY  || 'h4tpy0';
-const PAYU_SALT = env.PAYU_SALT || 'u1GxBwhOAEvXsJG7EWGhYtB2OuliPZz4';
-const PAYU_BASE = env.PAYU_TEST_MODE === 'false'
-  ? 'https://secure.payu.in/_payment'
-  : 'https://test.payu.in/_payment';
-
-/**
- * Generate PayU SHA512 hash
- * Format: key|txnid|amount|productinfo|firstname|email|udf1|udf2|udf3|udf4|udf5||||||SALT
- */
-function generatePayUHash(params: {
-  key: string; txnid: string; amount: string;
-  productinfo: string; firstname: string; email: string;
-  udf1?: string; udf2?: string; udf3?: string; udf4?: string; udf5?: string;
-}): string {
-  const { key, txnid, amount, productinfo, firstname, email, udf1 = '', udf2 = '', udf3 = '', udf4 = '', udf5 = '' } = params;
-  const hashStr = `${key}|${txnid}|${amount}|${productinfo}|${firstname}|${email}|${udf1}|${udf2}|${udf3}|${udf4}|${udf5}||||||${PAYU_SALT}`;
-  return crypto.createHash('sha512').update(hashStr).digest('hex');
-}
-
-/**
- * Verify PayU response hash (reverse hash)
- * Format: SALT|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key
- */
-function verifyPayUHash(body: any): boolean {
-  const {
-    key, txnid, amount, productinfo, firstname, email,
-    udf1 = '', udf2 = '', udf3 = '', udf4 = '', udf5 = '',
-    status, hash,
-  } = body;
-  const hashStr = `${PAYU_SALT}|${status}|${udf5}|${udf4}|${udf3}|${udf2}|${udf1}|${email}|${firstname}|${productinfo}|${amount}|${txnid}|${key}`;
-  const computed = crypto.createHash('sha512').update(hashStr).digest('hex');
-  return computed === hash;
+function getRazorpay() {
+  return new Razorpay({
+    key_id: env.RAZORPAY_KEY_ID,
+    key_secret: env.RAZORPAY_KEY_SECRET,
+  });
 }
 
 /* ──────────────────────────────────────────────────────────
-   POST /api/v1/payments/payu/initiate
-   Initiates a PayU wallet top-up
-   Body: { amount: number }
-   Returns: { payuUrl, formData } — frontend POSTs formData to payuUrl
+   SHARED HELPER — Credit a seller's wallet (correct schema)
+   - wallets.balance is stored in RUPEES (DECIMAL), not paise
+   - wallet_transactions needs wallet_id (not seller_id),
+     balance_before, balance_after, payment_gateway_txn_id
+   - Idempotent: skips if payment_gateway_txn_id already exists
+   ────────────────────────────────────────────────────────── */
+async function creditWallet(params: {
+  sellerId: string;
+  amountRupees: number;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  description: string;
+}) {
+  const { sellerId, amountRupees, razorpayOrderId, razorpayPaymentId, description } = params;
+
+  await withTransaction(async (client) => {
+    // 1. Fetch the wallet row (or create it if missing)
+    let wallet = await client.query<{ id: string; balance: string }>(
+      `SELECT id, balance FROM wallets WHERE seller_id = $1`,
+      [sellerId]
+    );
+
+    if (wallet.rowCount === 0) {
+      // Auto-create wallet if it doesn't exist yet
+      const created = await client.query<{ id: string; balance: string }>(
+        `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0) RETURNING id, balance`,
+        [sellerId]
+      );
+      wallet = created;
+    }
+
+    const walletId   = wallet.rows[0].id;
+    const balBefore  = parseFloat(wallet.rows[0].balance);
+    const balAfter   = balBefore + amountRupees;
+
+    // 2. Check idempotency — skip if this Razorpay payment was already credited
+    const existing = await client.query(
+      `SELECT id FROM wallet_transactions WHERE payment_gateway_txn_id = $1`,
+      [razorpayPaymentId]
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      console.log(`[Wallet] Payment ${razorpayPaymentId} already credited — skipping`);
+      return; // Already processed
+    }
+
+    // 3. Update wallet balance (rupees)
+    await client.query(
+      `UPDATE wallets SET balance = $1 WHERE id = $2`,
+      [balAfter, walletId]
+    );
+
+    // 4. Insert transaction log
+    await client.query(
+      `INSERT INTO wallet_transactions
+         (wallet_id, type, amount, balance_before, balance_after, description, payment_gateway_txn_id)
+       VALUES ($1, 'credit', $2, $3, $4, $5, $6)`,
+      [walletId, amountRupees, balBefore, balAfter, description, razorpayPaymentId]
+    );
+
+    console.log(
+      `[Wallet] ✅ Credited ₹${amountRupees} to seller ${sellerId} | bal: ${balBefore} → ${balAfter} | txn: ${razorpayPaymentId}`
+    );
+  });
+}
+
+/* ──────────────────────────────────────────────────────────
+   POST /api/v1/payments/razorpay/create-order
+   Creates a Razorpay order for wallet top-up
+   Body: { amount: number }  (amount in INR)
+   Returns: { orderId, amount, currency, keyId, prefill }
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
-  '/payu/initiate',
+  '/razorpay/create-order',
   requireAuth,
   ah(async (req: AuthedRequest, res) => {
     const { amount } = req.body;
-    if (!amount || isNaN(amount) || Number(amount) <= 0) {
-      throw new ApiError(400, 'Invalid amount');
+    if (!amount || isNaN(amount) || Number(amount) < 100) {
+      throw new ApiError(400, 'Minimum recharge amount is ₹100');
+    }
+    if (Number(amount) > 100000) {
+      throw new ApiError(400, 'Maximum recharge amount is ₹1,00,000');
     }
 
-    // Get seller info
-    const seller = await queryOne<{ business_name: string; email: string; phone: string; seller_id: string }>(
-      `SELECT s.id as seller_id, s.business_name, u.email, u.phone
+    // Get seller info for prefilling checkout
+    const seller = await queryOne<{ business_name: string; email: string; phone: string }>(
+      `SELECT s.business_name, u.email, u.phone
        FROM sellers s JOIN users u ON u.id = s.user_id
        WHERE s.id = $1`,
       [req.user!.sellerId]
     );
     if (!seller) throw new ApiError(404, 'Seller not found');
 
-    const txnid    = `MZ_${Date.now()}_${(req.user!.sellerId ?? '').substring(0, 8)}`;
-    const amtStr   = Number(amount).toFixed(2);
-    const productinfo = 'Wallet Recharge';
-    const firstname   = seller.business_name;
-    const email       = seller.email;
+    // Razorpay order amount is in PAISE
+    const amtPaise = Math.round(Number(amount) * 100);
+    const receipt  = `MZ_${Date.now()}_${(req.user!.sellerId ?? '').substring(0, 8)}`;
 
-    const hash = generatePayUHash({
-      key: PAYU_KEY, txnid, amount: amtStr,
-      productinfo, firstname, email,
-      udf1: req.user!.sellerId,  // store sellerId in udf1 for webhook lookup
+    const order = await getRazorpay().orders.create({
+      amount: amtPaise,
+      currency: 'INR',
+      receipt,
+      notes: {
+        seller_id: req.user!.sellerId ?? '',
+        purpose: 'Wallet Recharge',
+      },
     });
 
-    // Save pending transaction in DB
-    await query(
-      `INSERT INTO wallet_transactions (seller_id, type, amount, description, status, reference)
-       VALUES ($1, 'credit', $2, $3, 'pending', $4)
-       ON CONFLICT DO NOTHING`,
-      [req.user!.sellerId, amount, `PayU Wallet Recharge - ${txnid}`, txnid]
-    ).catch(() => { /* table may not exist yet — safe to ignore for now */ });
-
-    const formData = {
-      key: PAYU_KEY,
-      txnid,
-      amount: amtStr,
-      productinfo,
-      firstname,
-      email,
-      phone: seller.phone || '',
-      surl: `${env.API_BASE_URL || 'https://api.mozopost.in'}/api/v1/payments/payu/success`,
-      furl: `${env.API_BASE_URL || 'https://api.mozopost.in'}/api/v1/payments/payu/failure`,
-      hash,
-      udf1: req.user!.sellerId,
-    };
-
-    res.json({ payuUrl: PAYU_BASE, formData });
+    res.json({
+      orderId: order.id,
+      amount: amtPaise,
+      currency: 'INR',
+      keyId: env.RAZORPAY_KEY_ID,
+      prefill: {
+        name: seller.business_name,
+        email: seller.email,
+        contact: seller.phone || '',
+      },
+    });
   })
 );
 
 /* ──────────────────────────────────────────────────────────
-   POST /api/v1/payments/payu/success
-   PayU posts here after successful payment (surl)
+   POST /api/v1/payments/razorpay/verify
+   Called by the frontend AFTER Razorpay checkout completes.
+   Verifies HMAC-SHA256 signature then credits the wallet.
+   Body: { razorpay_order_id, razorpay_payment_id, razorpay_signature }
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
-  '/payu/success',
-  ah(async (req, res) => {
-    const { status, txnid, amount, udf1: sellerId, mihpayid } = req.body;
+  '/razorpay/verify',
+  requireAuth,
+  ah(async (req: AuthedRequest, res) => {
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
-    const returnScript = (msg: string) => `
-      <script>
-        if (window.opener) {
-          window.opener.postMessage('${msg}', '*');
-          window.close();
-        } else if (window.parent) {
-          window.parent.postMessage('${msg}', '*');
-        }
-      </script>
-    `;
-
-    // Verify hash to prevent tampering
-    if (!verifyPayUHash(req.body)) {
-      return res.send(returnScript('payu_failure'));
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      throw new ApiError(400, 'Missing payment verification fields');
     }
 
-    if (status !== 'success') {
-      return res.send(returnScript('payu_failure'));
+    // 1. Verify HMAC-SHA256 signature (prevents tampered responses)
+    const expectedSignature = crypto
+      .createHmac('sha256', env.RAZORPAY_KEY_SECRET)
+      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+      .digest('hex');
+
+    if (expectedSignature !== razorpay_signature) {
+      throw new ApiError(400, 'Invalid payment signature — possible tampering detected');
     }
 
+    // 2. Fetch authoritative order details from Razorpay
+    const rzpOrder  = await getRazorpay().orders.fetch(razorpay_order_id);
+    const sellerId  = String((rzpOrder.notes as any)?.seller_id ?? req.user!.sellerId);
+    const amtRupees = Number(rzpOrder.amount) / 100; // convert paise → rupees
+
+    // 3. Credit wallet with correct schema
     try {
-      await withTransaction(async (client) => {
-        // Credit wallet
-        const amtPaisa = Math.round(Number(amount) * 100);
-        await client.query(
-          `UPDATE wallets SET balance = balance + $1 WHERE seller_id = $2`,
-          [amtPaisa, sellerId]
-        );
-        // Record transaction
-        await client.query(
-          `INSERT INTO wallet_transactions (seller_id, type, amount, description, status, reference)
-           VALUES ($1, 'credit', $2, $3, 'completed', $4)
-           ON CONFLICT (reference) DO UPDATE SET status = 'completed', description = EXCLUDED.description`,
-          [sellerId, amtPaisa, `PayU Wallet Recharge ₹${amount} (${mihpayid})`, txnid]
-        ).catch(() => {});
+      await creditWallet({
+        sellerId,
+        amountRupees: amtRupees,
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        description: `Razorpay Wallet Recharge ₹${amtRupees.toFixed(2)} (${razorpay_payment_id})`,
       });
-
-      res.send(returnScript('payu_success'));
     } catch (err) {
-      console.error('PayU success handler error:', err);
-      res.send(returnScript('payu_failure'));
+      console.error('[Verify] Wallet credit failed:', err);
+      throw new ApiError(500, 'Payment verified but wallet credit failed. Please contact support.');
     }
+
+    res.json({ success: true, paymentId: razorpay_payment_id, amountCredited: amtRupees });
   })
 );
 
 /* ──────────────────────────────────────────────────────────
-   POST /api/v1/payments/payu/failure
-   PayU posts here after failed/cancelled payment (furl)
+   POST /api/v1/payments/razorpay/webhook
+   Razorpay server-to-server webhook — idempotent fallback.
+   Handles: payment.captured (fallback credit if /verify missed)
+   Webhook URL: https://api.mozopost.in/api/v1/payments/razorpay/webhook
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
-  '/payu/failure',
+  '/razorpay/webhook',
   ah(async (req, res) => {
-    res.send(`
-      <script>
-        if (window.opener) {
-          window.opener.postMessage('payu_failure', '*');
-          window.close();
-        } else if (window.parent) {
-          window.parent.postMessage('payu_failure', '*');
+    // Verify webhook signature (if secret is configured)
+    const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
+    if (webhookSecret) {
+      const signature = req.headers['x-razorpay-signature'] as string;
+      const expectedSig = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(JSON.stringify(req.body))
+        .digest('hex');
+      if (signature !== expectedSig) {
+        return res.status(400).json({ error: 'Invalid webhook signature' });
+      }
+    }
+
+    const event   = req.body?.event;
+    const payment = req.body?.payload?.payment?.entity;
+
+    if (event === 'payment.captured' && payment) {
+      const sellerId        = String(payment.notes?.seller_id ?? '');
+      const razorpayOrderId   = payment.order_id;
+      const razorpayPaymentId = payment.id;
+      const amtRupees         = Number(payment.amount) / 100;
+
+      if (sellerId && razorpayOrderId) {
+        try {
+          await creditWallet({
+            sellerId,
+            amountRupees: amtRupees,
+            razorpayOrderId,
+            razorpayPaymentId,
+            description: `Razorpay Webhook Recharge ₹${amtRupees.toFixed(2)} (${razorpayPaymentId})`,
+          });
+        } catch (err) {
+          console.error('[Webhook] Wallet credit failed:', err);
+          // Return 200 so Razorpay doesn't retry indefinitely
         }
-      </script>
-    `);
-  })
-);
-
-/* ──────────────────────────────────────────────────────────
-   POST /api/v1/payments/payu/webhook
-   PayU server-to-server webhook for COD remittance / additional notifications
-   ────────────────────────────────────────────────────────── */
-paymentsRouter.post(
-  '/payu/webhook',
-  ah(async (req, res) => {
-    // Verify hash
-    if (!verifyPayUHash(req.body)) {
-      return res.status(400).json({ error: 'Invalid hash' });
-    }
-
-    const { status, txnid, amount, udf1: sellerId } = req.body;
-    if (status === 'success' && sellerId) {
-      try {
-        const amtPaisa = Math.round(Number(amount) * 100);
-        await query(
-          `UPDATE wallets SET balance = balance + $1 WHERE seller_id = $2`,
-          [amtPaisa, sellerId]
-        ).catch(() => {});
-      } catch (err) {
-        console.error('PayU webhook error:', err);
       }
     }
 
@@ -213,24 +241,22 @@ paymentsRouter.post(
 
 /* ──────────────────────────────────────────────────────────
    POST /api/v1/payments/cod/initiate
-   COD remittance payout via PayU
-   Body: { amount: number, accountNumber: string, ifsc: string, accountName: string }
+   COD remittance payout
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
   '/cod/initiate',
   requireAuth,
   ah(async (req: AuthedRequest, res) => {
-    const { amount, accountNumber, ifsc, accountName } = req.body;
+    const { amount, accountNumber, ifsc } = req.body;
     if (!amount || !accountNumber || !ifsc) {
       throw new ApiError(400, 'amount, accountNumber, ifsc are required');
     }
 
-    // Validate seller has sufficient COD balance
-    const wallet = await queryOne<{ balance: number }>(
+    const wallet = await queryOne<{ balance: string }>(
       `SELECT balance FROM wallets WHERE seller_id = $1`,
       [req.user!.sellerId]
     );
-    if (!wallet || wallet.balance < amount * 100) {
+    if (!wallet || parseFloat(wallet.balance) < Number(amount)) {
       throw new ApiError(400, 'Insufficient wallet balance for COD payout');
     }
 
@@ -241,7 +267,7 @@ paymentsRouter.post(
       txnid,
       amount,
       status: 'processing',
-      note: 'COD remittance will be credited to your bank within 1-2 business days'
+      note: 'COD remittance will be credited to your bank within 1-2 business days',
     });
   })
 );
