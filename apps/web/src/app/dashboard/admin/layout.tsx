@@ -298,19 +298,7 @@ export default function AdminLayout({
 
         {/* ── Bottom Section (Always Visible) ── */}
         <div className="shrink-0 pt-2 border-t border-[rgba(255,255,255,0.2)] px-2.5 space-y-1 bg-transparent">
-          {!collapsed && (
-            <Link
-              href="/dashboard/tickets"
-              className="flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-white hover:bg-[rgba(255,255,255,0.18)] active:bg-[rgba(255,255,255,0.25)] transition-all text-xs cursor-pointer font-semibold bg-transparent"
-            >
-              <span className="w-4.5 h-4.5 rounded-full border border-white/80 flex items-center justify-center text-[10px] font-bold text-white shrink-0">
-                ?
-              </span>
-              <span className="text-white font-semibold tracking-wide">
-                Need help?
-              </span>
-            </Link>
-          )}
+
 
           <button
             onClick={logout}

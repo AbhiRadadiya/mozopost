@@ -42,6 +42,10 @@ export default function ProfilePage() {
   const [gstin, setGstin] = useState("");
   const [pan, setPan] = useState("");
 
+  const [gstVerified, setGstVerified] = useState(false);
+  const [verifyingGst, setVerifyingGst] = useState(false);
+  const [gstDetails, setGstDetails] = useState<any>(null);
+
   // KYC Documents state (Issue #13)
   const [aadhaarNumber, setAadhaarNumber] = useState("");
   const [aadhaarFront, setAadhaarFront] = useState<File | null>(null);
@@ -83,6 +87,7 @@ export default function ProfilePage() {
   const [showRateCard, setShowRateCard] = useState(false);
   const [rateCards, setRateCards] = useState<any[]>([]);
   const [rateCardLoading, setRateCardLoading] = useState(false);
+  const [showGstRates, setShowGstRates] = useState(false);
 
   async function loadRateCards() {
     if (rateCards.length > 0) { setShowRateCard(prev => !prev); return; }
@@ -117,6 +122,13 @@ export default function ProfilePage() {
         setPhone(data.profile.phone_number || "");
         setGstin(data.profile.gstin || "");
         setPan(data.profile.pan || "");
+        setGstVerified(data.profile.gst_verified || false);
+        setGstDetails({
+          gst_trade_name: data.profile.gst_trade_name || "",
+          gst_constitution: data.profile.gst_constitution || "",
+          gst_status: data.profile.gst_status || "",
+          gst_address: data.profile.gst_address || "",
+        });
       }
       if (data?.billing) {
         setBankAccountName(data.billing.bank_account_name || "");
@@ -172,6 +184,21 @@ export default function ProfilePage() {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleVerifyGst() {
+    if (!gstin) return;
+    setVerifyingGst(true);
+    try {
+      const { data } = await api.post('/settings/verify-gst', { gstin });
+      setGstVerified(true);
+      setGstDetails(data.gstDetails);
+    } catch (err) {
+      alert(apiErrorMessage(err));
+      setGstVerified(false);
+    } finally {
+      setVerifyingGst(false);
     }
   }
 
@@ -591,30 +618,59 @@ export default function ProfilePage() {
       {/* ── GST TAB ── */}
       {isGstTab && (
         <div className="bg-white border border-[#E2D4B8] rounded-[14px] p-[28px] mt-[22px] max-w-[1000px]">
-          <div className="text-[18px] font-semibold text-[#2F3A22]">GST &amp; Tax Identification</div>
-          <div className="text-[13px] text-[#8A9270] mt-[4px]">Configure GSTIN and PAN details for billing compliance</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-[20px] mt-[24px]">
+          <div className="text-[18px] font-semibold text-[#2F3A22]">GST Identification</div>
+          <div className="text-[13px] text-[#8A9270] mt-[4px]">Configure your GSTIN for billing compliance</div>
+          <div className="mt-[24px] max-w-md">
             <div>
               <label className="block text-[12px] text-[#6B7556] mb-[8px]">GSTIN Number</label>
-              <input
-                type="text"
-                placeholder="e.g. 24AAAAA0000A1Z5"
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[8px]">PAN Number</label>
-              <input
-                type="text"
-                placeholder="e.g. ABCDE1234F"
-                value={pan}
-                onChange={(e) => setPan(e.target.value)}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="e.g. 24AAAAA0000A1Z5"
+                  value={gstin}
+                  onChange={(e) => { setGstin(e.target.value); setGstVerified(false); }}
+                  className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                />
+                <button
+                  onClick={handleVerifyGst}
+                  disabled={verifyingGst || !gstin || gstVerified}
+                  className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-4 font-semibold text-xs hover:bg-[#E0E7CE] transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  {verifyingGst ? "Verifying..." : gstVerified ? "Verified ✓" : "Verify GST"}
+                </button>
+              </div>
             </div>
           </div>
+
+          {gstVerified && gstDetails && (
+            <div className="mt-[24px] p-5 rounded-[12px] border border-[#CBD7B5] bg-[#F9FBF6] animate-fade-in">
+              <h4 className="text-xs font-bold text-[#546B41] mb-4 uppercase tracking-wider flex items-center gap-2">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>
+                GST Verified Details
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-y-4 gap-x-8">
+                <div>
+                  <div className="text-[11px] text-[#8A9270] uppercase font-bold">Trade Name</div>
+                  <div className="text-[13px] font-semibold text-[#2F3A22] mt-1">{gstDetails.gst_trade_name}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#8A9270] uppercase font-bold">Constitution</div>
+                  <div className="text-[13px] font-semibold text-[#2F3A22] mt-1">{gstDetails.gst_constitution}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#8A9270] uppercase font-bold">Status</div>
+                  <div className="mt-1">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#D1FAE5] text-[#065F46]">{gstDetails.gst_status}</span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#8A9270] uppercase font-bold">Registered Address</div>
+                  <div className="text-[13px] font-medium text-[#2F3A22] mt-1 leading-relaxed">{gstDetails.gst_address}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <button
             onClick={handleSaveProfile}
             disabled={loading}
@@ -698,7 +754,13 @@ export default function ProfilePage() {
                 <div className="mt-[14px] bg-white border border-[#E2D4B8] rounded-[12px] overflow-hidden text-left">
                   <div className="bg-[#FAF4E6] border-b border-[#EADFC8] px-[16px] py-[12px] flex items-center justify-between">
                     <div className="text-[13px] font-semibold text-[#2F3A22]">Shipping Rate Card</div>
-                    <div className="text-[11px] text-[#8A9270]">Rates per shipment (₹)</div>
+                    <div className="flex items-center gap-4">
+                      <div className="flex items-center gap-1.5">
+                        <input type="checkbox" id="gst_toggle" checked={showGstRates} onChange={(e) => setShowGstRates(e.target.checked)} className="accent-[#546B41] cursor-pointer" />
+                        <label htmlFor="gst_toggle" className="text-[11px] font-medium text-[#546B41] cursor-pointer uppercase tracking-wider">Include 18% GST</label>
+                      </div>
+                      <div className="text-[11px] text-[#8A9270]">Rates per shipment (₹)</div>
+                    </div>
                   </div>
                   {rateCards.length === 0 ? (
                     <div className="py-[24px] text-center text-[13px] text-[#8A9270]">
@@ -719,10 +781,10 @@ export default function ProfilePage() {
                             <tr key={i} style={{ borderBottom: "1px solid #F0E8D6" }}>
                               <td style={{ padding: "10px 14px", fontWeight: 600, color: "#2F3A22" }}>{rc.courier_name}</td>
                               <td style={{ padding: "10px 14px", color: "#6B7556" }}>{rc.zone || "All"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.base_rate ?? "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_1kg ?? "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_2kg ?? "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_5kg ?? "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.base_rate != null ? (parseFloat(rc.base_rate) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_1kg != null ? (parseFloat(rc.rate_1kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_2kg != null ? (parseFloat(rc.rate_2kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
+                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_5kg != null ? (parseFloat(rc.rate_5kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
                             </tr>
                           ))}
                         </tbody>

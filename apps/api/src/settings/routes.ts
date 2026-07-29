@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query, queryOne } from '../db/pool';
+import axios from 'axios';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 import { isCourierLive } from '../config/env';
 
@@ -19,7 +20,7 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   const userId = req.user!.sub;
 
   const user = await queryOne(`SELECT first_name || ' ' || COALESCE(last_name, '') AS name, email, phone AS phone_number FROM users WHERE id=$1`, [userId]);
-  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address FROM sellers WHERE id=$1`, [sellerId]);
+  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address FROM sellers WHERE id=$1`, [sellerId]);
 
   const couriersRes = await query(
     `SELECT c.id, c.name, c.code, COALESCE(mca.priority, c.priority) AS priority, 
@@ -42,6 +43,11 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
       company_address: seller?.company_address || '',
       return_address: seller?.return_address || '',
       same_address: !!seller?.same_address,
+      gst_verified: seller?.gst_verified || false,
+      gst_trade_name: seller?.gst_trade_name || '',
+      gst_constitution: seller?.gst_constitution || '',
+      gst_status: seller?.gst_status || '',
+      gst_address: seller?.gst_address || '',
     },
     billing: {
       bank_account_name: seller?.bank_account_name,
@@ -93,6 +99,68 @@ settingsRouter.patch('/profile', ah(async (req: AuthedRequest, res) => {
   }
 
   res.json({ message: 'Profile updated' });
+}));
+
+// ─────────────────────────────────────────────────────────────────
+// POST Verify GST
+// ─────────────────────────────────────────────────────────────────
+settingsRouter.post('/verify-gst', ah(async (req: AuthedRequest, res) => {
+  const sellerId = sellerIdOf(req);
+  const { gstin } = req.body;
+  if (!gstin) throw new ApiError(400, 'GSTIN is required');
+
+  const keySecret = process.env.APPYFLOW_KEY_SECRET;
+  if (!keySecret) throw new ApiError(500, 'Appyflow key secret not configured');
+
+  try {
+    const response = await axios.post('https://appyflow.in/api/verifyGST', {
+      key_secret: keySecret,
+      gstNo: gstin
+    });
+
+    const data = response.data;
+    if (data.error) {
+      throw new ApiError(400, data.message || 'Invalid GST number');
+    }
+
+    const info = data.taxpayerInfo;
+    if (!info) {
+      throw new ApiError(400, 'Taxpayer info not found in response');
+    }
+
+    const tradeName = info.tradeNam || info.lgnm || data.tradeNam || data.lgnm || '';
+    const constitution = info.ctb || '';
+    const status = info.sts || '';
+    
+    // Construct address
+    const pradr = info.pradr?.addr || {};
+    const addrParts = [
+      pradr.bno, pradr.st, pradr.loc, pradr.city, pradr.dst, pradr.stcd, pradr.pncd
+    ].filter(p => !!p);
+    const fullAddress = addrParts.join(', ');
+
+    await query(
+      `UPDATE sellers SET 
+        gstin=$1, gst_verified=true, gst_trade_name=$2, gst_constitution=$3, gst_status=$4, gst_address=$5 
+       WHERE id=$6`,
+      [gstin, tradeName, constitution, status, fullAddress, sellerId]
+    );
+
+    res.json({
+      message: 'GST Verified Successfully',
+      gstDetails: {
+        gst_trade_name: tradeName,
+        gst_constitution: constitution,
+        gst_status: status,
+        gst_address: fullAddress,
+      }
+    });
+
+  } catch (error: any) {
+    if (error instanceof ApiError) throw error;
+    const msg = error.response?.data?.message || 'Failed to verify GST with external provider';
+    throw new ApiError(400, msg);
+  }
 }));
 
 // ─────────────────────────────────────────────────────────────────

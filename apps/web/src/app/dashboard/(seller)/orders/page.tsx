@@ -891,22 +891,24 @@ export default function OrdersPage() {
               {selected.length} selected
             </span>
             <div className="flex items-center gap-2">
-              <button
-                onClick={async () => {
-                  if (selected.length === 0) return;
-                  try {
-                    const orderIds = selected.join(',');
-                    const res = await api.get(`/labels/generate?orderIds=${orderIds}`, { responseType: 'blob' });
-                    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-                    window.open(url, '_blank');
-                  } catch (err) {
-                    alert(apiErrorMessage(err));
-                  }
-                }}
-                className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-              >
-                ⎙ Print Labels
-              </button>
+              {status !== 'unprocessed' && (
+                <button
+                  onClick={async () => {
+                    if (selected.length === 0) return;
+                    try {
+                      const orderIds = selected.join(',');
+                      const res = await api.get(`/labels/generate?orderIds=${orderIds}`, { responseType: 'blob' });
+                      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+                      window.open(url, '_blank');
+                    } catch (err) {
+                      alert(apiErrorMessage(err));
+                    }
+                  }}
+                  className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  ⎙ Print Labels
+                </button>
+              )}
               {shippableSelected.length > 0 && (
                 <button
                   onClick={openBulkShip}

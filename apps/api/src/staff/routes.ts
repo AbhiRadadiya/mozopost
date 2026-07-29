@@ -6,7 +6,7 @@ import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middle
 
 // ─── ROLES ────────────────────────────────────────────────────────────────────
 export const rolesRouter = Router();
-rolesRouter.use(requireAuth, requireRole('super_admin'));
+rolesRouter.use(requireAuth, requireRole('super_admin', 'master_admin'));
 
 const PERMISSIONS = [
   'view_merchants','create_merchants','edit_merchants','delete_merchants','approve_merchants',
@@ -83,6 +83,15 @@ rolesRouter.delete(
 export const staffRouter = Router();
 staffRouter.use(requireAuth, requireRole('super_admin', 'master_admin'));
 
+/** GET /api/v1/admin/staff/roles — list all roles for the staff creation dropdown */
+staffRouter.get(
+  '/roles',
+  ah(async (_req, res) => {
+    const rows = await query(`SELECT id, name, display_name, description FROM staff_roles ORDER BY created_at ASC`);
+    res.json({ roles: rows });
+  }),
+);
+
 /** GET /api/v1/admin/staff */
 staffRouter.get(
   '/',
@@ -106,10 +115,11 @@ const addStaffSchema = z.object({
   lastName: z.string().optional(),
   phone: z.string().optional(),
   password: z.string().min(8),
-  role: z.enum(['master_admin','staff']),
+  role: z.string().min(1),
   department: z.string().optional(),
   designation: z.string().optional(),
 });
+
 
 /** POST /  — add a new staff member */
 staffRouter.post(

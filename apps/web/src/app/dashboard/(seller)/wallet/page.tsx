@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Script from "next/script";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { Modal } from "@/components/ui/Modal";
+import { InvoiceGenerator } from "./InvoiceGenerator";
 
 interface Txn {
   id: string;
@@ -43,6 +45,17 @@ export default function WalletPage() {
   const [search, setSearch] = useState("");
   const [date, setDate] = useState("");
   const [selectedTxns, setSelectedTxns] = useState<Set<string>>(new Set());
+
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
+  const [selectedInvoiceMonth, setSelectedInvoiceMonth] = useState<string | null>(null);
+
+  const months = Array.from({ length: new Date().getMonth() + 1 }, (_, i) => {
+    const d = new Date(new Date().getFullYear(), i, 1);
+    return {
+      value: `${d.getFullYear()}-${String(i + 1).padStart(2, '0')}`,
+      label: d.toLocaleString('en-US', { month: 'long', year: 'numeric' })
+    };
+  }).reverse();
 
   useEffect(() => {
     load();
@@ -188,10 +201,47 @@ export default function WalletPage() {
             Active
           </span>
         </div>
-        <button className="px-4 py-1.5 border border-[#EADFC8] bg-[#F4F6F0] text-[#546B41] text-[13px] font-bold rounded-lg hover:bg-[#E0E7CE] transition-colors shadow-sm">
-          View Shipping Rates
-        </button>
+        <div className="flex gap-3">
+          <button onClick={() => setInvoiceModalOpen(true)} className="px-4 py-1.5 border border-[#EADFC8] bg-white text-[#546B41] text-[13px] font-bold rounded-lg hover:bg-[#FAF4E6] transition-colors shadow-sm flex items-center gap-2">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Download Invoices
+          </button>
+          <button className="px-4 py-1.5 border border-[#EADFC8] bg-[#F4F6F0] text-[#546B41] text-[13px] font-bold rounded-lg hover:bg-[#E0E7CE] transition-colors shadow-sm">
+            View Shipping Rates
+          </button>
+        </div>
       </div>
+
+      <Modal isOpen={invoiceModalOpen} onClose={() => setInvoiceModalOpen(false)} title="Monthly Invoices">
+        <div className="p-4 w-[400px]">
+          <p className="text-[13px] text-[#8A9270] mb-6">Select a month to download the tax invoice.</p>
+          <div className="grid grid-cols-2 gap-3">
+            {months.map(m => (
+              <button 
+                key={m.value}
+                onClick={() => setSelectedInvoiceMonth(m.value)}
+                className="p-3 border border-[#E2D4B8] rounded-lg bg-[#FFF8EC] hover:bg-[#F4F6F0] hover:border-[#CBD7B5] text-[#2F3A22] font-semibold text-[13px] text-center transition-all flex flex-col items-center justify-center gap-1"
+              >
+                {selectedInvoiceMonth === m.value ? (
+                  <svg className="animate-spin w-5 h-5 text-[#546B41]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
+                ) : (
+                  <>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6B7556" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+                    {m.label}
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      {selectedInvoiceMonth && (
+        <InvoiceGenerator 
+          month={selectedInvoiceMonth} 
+          onComplete={() => setSelectedInvoiceMonth(null)} 
+        />
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
         <div className="bg-white p-5 rounded-xl border border-[#A84A3B] shadow-sm relative overflow-hidden">

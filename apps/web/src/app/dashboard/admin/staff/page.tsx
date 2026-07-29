@@ -11,6 +11,7 @@ const ROLE_STYLE: Record<string, string> = {
 
 export default function StaffPage() {
   const [staff, setStaff] = useState<any[]>([]);
+  const [roles, setRoles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -20,13 +21,14 @@ export default function StaffPage() {
     lastName: "",
     phone: "",
     password: "",
-    role: "master_admin",
+    role: "",
   });
   const [submitting, setSubmitting] = useState(false);
   const [showForm, setShowForm] = useState(false);
 
   useEffect(() => {
     load();
+    loadRoles();
   }, []);
 
   async function load() {
@@ -38,6 +40,17 @@ export default function StaffPage() {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadRoles() {
+    try {
+      const { data } = await api.get("/admin/staff/roles");
+      const r = data.roles || [];
+      setRoles(r);
+      if (r.length > 0) setForm((p) => ({ ...p, role: r[0].name }));
+    } catch {
+      // fallback silently
     }
   }
 
@@ -55,7 +68,7 @@ export default function StaffPage() {
         lastName: "",
         phone: "",
         password: "",
-        role: "master_admin",
+        role: roles.length > 0 ? roles[0].name : "",
       });
       setShowForm(false);
       load();
@@ -181,8 +194,13 @@ export default function StaffPage() {
                   }
                   className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
                 >
-                  <option value="master_admin">Master Admin</option>
-                  <option value="staff">Staff</option>
+                  {roles.length === 0 ? (
+                    <option value="">No roles available — create one first</option>
+                  ) : (
+                    roles.map((r) => (
+                      <option key={r.id} value={r.name}>{r.display_name}</option>
+                    ))
+                  )}
                 </select>
               </div>
             </div>

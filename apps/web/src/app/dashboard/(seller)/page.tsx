@@ -66,7 +66,7 @@ export default function DashboardHome() {
   const [orderStatusFilter, setOrderStatusFilter] = useState("Shipped Orders");
   const [paymentMethodFilter, setPaymentMethodFilter] = useState("All Method");
   const [tplPartnerFilter, setTplPartnerFilter] = useState("All Partners");
-  const [viewMode, setViewMode] = useState<"shop" | "account">("shop");
+
 
   useEffect(() => {
     load();
@@ -274,20 +274,7 @@ export default function DashboardHome() {
             Get detailed insights about your stores.
           </p>
         </div>
-        <div className="flex bg-white border border-[#E2D4B8] rounded-xl p-1 shadow-sm">
-          <button
-            onClick={() => setViewMode("shop")}
-            className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors ${viewMode === "shop" ? "bg-[#EDF0E4] text-[#546B41]" : "text-[#8A9270] hover:text-[#2F3A22]"}`}
-          >
-            Shop View
-          </button>
-          <button
-            onClick={() => setViewMode("account")}
-            className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors ${viewMode === "account" ? "bg-[#EDF0E4] text-[#546B41]" : "text-[#8A9270] hover:text-[#2F3A22]"}`}
-          >
-            Account View
-          </button>
-        </div>
+
       </div>
 
       {/* Filters Bar */}
