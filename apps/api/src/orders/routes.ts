@@ -338,9 +338,9 @@ ordersRouter.post(
     for (const orderId of orderIds) {
       try {
         const order = await queryOne<{
-          id: string; status: string; total_freight: string; awb_number: string; courier_id: string; mozopost_order_id: string;
+          id: string; status: string; total_freight: string; total_freight_with_gst: string; awb_number: string; courier_id: string; mozopost_order_id: string;
         }>(
-          `SELECT id, status, total_freight, awb_number, courier_id, mozopost_order_id 
+          `SELECT id, status, total_freight, total_freight_with_gst, awb_number, courier_id, mozopost_order_id 
            FROM orders WHERE id = $1 AND seller_id = $2`,
           [orderId, sellerId]
         );
@@ -367,11 +367,13 @@ ordersRouter.post(
           }
         }
 
-        const freightAmount = parseFloat(order.total_freight || '0');
+        // Refund the GST-inclusive amount that was deducted at booking time
+        const freightAmount = parseFloat(order.total_freight_with_gst || order.total_freight || '0');
 
         await withTransaction(async (client) => {
           await client.query(
-            `UPDATE orders SET status = 'unprocessed', awb_number = NULL, courier_id = NULL WHERE id = $1`,
+            `UPDATE orders SET status = 'unprocessed', awb_number = NULL, courier_id = NULL,
+             gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
             [order.id]
           );
 
@@ -596,16 +598,21 @@ ordersRouter.patch(
     }
 
     await withTransaction(async (client) => {
-      await client.query(`UPDATE orders SET status = 'cancelled' WHERE id = $1`, [order.id]);
+      await client.query(
+        `UPDATE orders SET status = 'cancelled', gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
+        [order.id]
+      );
       const wallet = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
       const w = wallet.rows[0];
       const balBefore = parseFloat(w.balance);
-      const balAfter = balBefore + parseFloat(order.total_freight);
+      // Refund the GST-inclusive amount that was actually deducted at booking time
+      const refundAmount = parseFloat(order.total_freight_with_gst) || parseFloat(order.total_freight) || 0;
+      const balAfter = balBefore + refundAmount;
       await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, w.id]);
       await client.query(
         `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
          VALUES ($1,'refund',$2,$3,$4,$5,$6)`,
-        [w.id, order.total_freight, balBefore, balAfter, order.id, `Refund for cancelled order ${order.mozopost_order_id}`],
+        [w.id, refundAmount, balBefore, balAfter, order.id, `Refund for cancelled order ${order.mozopost_order_id}`],
       );
     });
 

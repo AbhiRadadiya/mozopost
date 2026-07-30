@@ -61,9 +61,9 @@ const NAV_GROUPS = [
     label: "Finance & Pricing",
     items: [
       {
-        href: "/dashboard/admin/rate-cards",
-        label: "Rate Cards",
-        icon: "M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm5-1v16m6-16v16M4 9h16M4 15h16",
+        href: "/dashboard/admin/base-rate",
+        label: "Base Rate",
+        icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
       },
       {
         href: "/dashboard/admin/credit",
