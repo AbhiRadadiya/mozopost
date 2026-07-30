@@ -271,7 +271,7 @@ export function RateGroupModal({
                     onClick={() => removeSlab(i)}
                     disabled={slabs.length === 1}
                     title={slabs.length === 1 ? "At least one slab is required" : "Remove slab"}
-                    className="w-[26px] h-[26px] rounded-md border border-[#E2D4B8] text-[#B4623F] text-[13px] flex items-center justify-center hover:bg-[#F1E2D8] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    className="w-[26px] h-[26px] rounded-md border border-[#E2D4B8] bg-white text-[#B4623F] text-[13px] flex items-center justify-center hover:bg-[#F1E2D8] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     ✕
                   </button>

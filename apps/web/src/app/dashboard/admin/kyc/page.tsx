@@ -306,7 +306,7 @@ export default function KycPage() {
                       <div className="flex gap-[9px]">
                         <button 
                           onClick={() => openRejectModal(m)}
-                          className="flex-1 text-center border border-[#E3C3B1] text-[#B4623F] rounded-[8px] py-[9px] text-[13px] font-semibold hover:bg-[#F6ECE4] transition-colors"
+                          className="flex-1 text-center border border-[#E3C3B1] bg-white text-[#B4623F] rounded-[8px] py-[9px] text-[13px] font-semibold hover:bg-[#F6ECE4] transition-colors"
                         >
                           Reject
                         </button>
@@ -500,7 +500,7 @@ export default function KycPage() {
             type="button"
             onClick={() => setModal("reject")}
             disabled={pendingAction !== null}
-            className="border border-[#e3c3b1] text-[#b4623f] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f6ece4] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
+            className="border border-[#e3c3b1] bg-white text-[#b4623f] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f6ece4] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Reject
           </button>
@@ -509,7 +509,7 @@ export default function KycPage() {
             onClick={handleHold}
             disabled={pendingAction !== null}
             title="Keep in review and save the terms entered so far"
-            className="border border-[#e6d6a8] text-[#a9842e] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f7efda] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
+            className="border border-[#e6d6a8] bg-white text-[#a9842e] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f7efda] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {pendingAction === "hold" ? "…" : "Hold"}
           </button>
@@ -553,7 +553,7 @@ export default function KycPage() {
             <button 
               onClick={() => setModal(null)}
               disabled={pendingAction !== null}
-              className="border border-[#E2D4B8] rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] transition-colors"
+              className="border border-[#E2D4B8] bg-white rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] transition-colors"
             >
               Cancel
             </button>

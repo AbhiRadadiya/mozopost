@@ -320,7 +320,7 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                   <button
                     type="button"
                     onClick={() => resetToGlobal(c.courier_id)}
-                    className="text-[11px] font-semibold text-[#8a9270] underline hover:text-[#546b41] cursor-pointer"
+                    className="bg-transparent text-[11px] font-semibold text-[#8a9270] underline hover:text-[#546b41] cursor-pointer"
                   >
                     Reset to global
                   </button>
