@@ -14,11 +14,11 @@
 -- ════════════════════════════════════════════════════════════
 
 -- ── payment_cycle → canonical casing ──────────────────────────
-UPDATE sellers SET payment_cycle = 'D1'     WHERE lower(payment_cycle) = 'd1';
-UPDATE sellers SET payment_cycle = 'D2'     WHERE lower(payment_cycle) = 'd2';
-UPDATE sellers SET payment_cycle = 'D3'     WHERE lower(payment_cycle) = 'd3';
-UPDATE sellers SET payment_cycle = 'weekly' WHERE lower(payment_cycle) = 'weekly';
-UPDATE sellers SET payment_cycle = 'custom' WHERE lower(payment_cycle) = 'custom';
+UPDATE sellers SET payment_cycle = 'D1'     WHERE lower(payment_cycle::text) = 'd1';
+UPDATE sellers SET payment_cycle = 'D2'     WHERE lower(payment_cycle::text) = 'd2';
+UPDATE sellers SET payment_cycle = 'D3'     WHERE lower(payment_cycle::text) = 'd3';
+UPDATE sellers SET payment_cycle = 'weekly' WHERE lower(payment_cycle::text) = 'weekly';
+UPDATE sellers SET payment_cycle = 'custom' WHERE lower(payment_cycle::text) = 'custom';
 
 -- Anything still unrecognised falls back to the platform default.
 UPDATE sellers
