@@ -153,7 +153,7 @@ export function RateTable({
                               <button
                                 onClick={() => onEdit(group)}
                                 title="Edit rates"
-                                className="rounded-md border border-[#E2D4B8] px-2.5 py-1 text-[11px] font-semibold text-[#546B41] hover:bg-[#EDF0E4] transition-colors cursor-pointer"
+                                className="rounded-md border border-[#E2D4B8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#546B41] hover:bg-[#EDF0E4] transition-colors cursor-pointer"
                               >
                                 Edit
                               </button>
@@ -162,7 +162,7 @@ export function RateTable({
                               <button
                                 onClick={() => onDelete(group)}
                                 title="Remove all rates for this courier"
-                                className="rounded-md border border-[#DDBBA8] px-2.5 py-1 text-[11px] font-semibold text-[#B4623F] hover:bg-[#F1E2D8] transition-colors cursor-pointer"
+                                className="rounded-md border border-[#DDBBA8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B4623F] hover:bg-[#F1E2D8] transition-colors cursor-pointer"
                               >
                                 Delete
                               </button>
