@@ -79,6 +79,11 @@ CREATE TABLE IF NOT EXISTS sellers (
   bank_account_number VARCHAR(50),
   bank_ifsc VARCHAR(20),
   auto_allocate_courier BOOLEAN DEFAULT true,
+  gst_verified BOOLEAN DEFAULT false,
+  gst_trade_name VARCHAR(255) DEFAULT '',
+  gst_constitution VARCHAR(255) DEFAULT '',
+  gst_status VARCHAR(100) DEFAULT '',
+  gst_address TEXT DEFAULT '',
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
