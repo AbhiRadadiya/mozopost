@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { Modal } from "@/components/ui/Modal";
+import { SellerRateCard } from "@/components/rates/SellerRateCard";
+import { CourierRateGroup } from "@/components/rates/types";
 
 const PT = [
   { label: "Personal Details", icon: "⛢" },
@@ -83,18 +85,23 @@ export default function ProfilePage() {
   // API Token state
   const [apiToken, setApiToken] = useState<string | null>(null);
 
-  // TPL Rate Card state (Issue #14)
+  // TPL Rate Card state — shows the seller's own rate if a sales exec set one
+  // during KYC, otherwise the platform Global Rate.
   const [showRateCard, setShowRateCard] = useState(false);
-  const [rateCards, setRateCards] = useState<any[]>([]);
+  const [rateCards, setRateCards] = useState<CourierRateGroup[]>([]);
+  const [rateCardLoaded, setRateCardLoaded] = useState(false);
   const [rateCardLoading, setRateCardLoading] = useState(false);
   const [showGstRates, setShowGstRates] = useState(false);
+  const [gstPercent, setGstPercent] = useState(18);
 
   async function loadRateCards() {
-    if (rateCards.length > 0) { setShowRateCard(prev => !prev); return; }
+    if (rateCardLoaded) { setShowRateCard(prev => !prev); return; }
     setRateCardLoading(true);
     try {
-      const { data } = await api.get('/couriers/rate-cards');
-      setRateCards(data.rateCards || []);
+      const { data } = await api.get('/rates/my-rates');
+      setRateCards(data.rates || []);
+      if (typeof data.gstPercent === 'number') setGstPercent(data.gstPercent);
+      setRateCardLoaded(true);
       setShowRateCard(true);
     } catch (err) {
       console.error('Failed to load rate cards:', err);
@@ -338,16 +345,9 @@ export default function ProfilePage() {
     autoSaveTpl(newList);
   }
 
-  function removeTpl(id: string) {
-    setTplList((prev) => prev.filter((t) => t.id !== id));
-  }
-
-  function addTpl() {
-    const name = prompt("Enter TPL Courier Name (e.g. BLUEDART, DTDC, BLUEX):");
-    if (name && name.trim()) {
-      setTplList((prev) => [...prev, { id: Date.now().toString(), name: name.trim().toUpperCase(), is_enabled: true }]);
-    }
-  }
+  // Note: sellers cannot add or remove couriers here — the courier list comes
+  // from what Master Admin enabled for this account during KYC. Sellers only
+  // reorder priority and toggle couriers on/off.
 
   function generateApiToken() {
     const token = "mp_live_" + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
@@ -730,70 +730,51 @@ export default function ProfilePage() {
 
       {/* ── TPL PRIORITIES TAB (MANAGED SWAP/WRAP SYSTEM) ── */}
       {isTplTab && (
-        <div className="flex flex-col items-center">
-          <div className="mt-[22px] w-full max-w-[600px]">
+        <div className="w-full">
+          <div className="mt-[22px] w-full">
             {/* Forward TPL Priorities */}
-            <div className="text-center">
-              <div className="text-[16px] font-semibold text-[#2F3A22]">TPL Priorities</div>
-              <div className="text-[12px] text-[#8A9270] mt-[4px]">Order is tried with the first TPL; if it fails, the next is used</div>
-              <button
-                onClick={loadRateCards}
-                disabled={rateCardLoading}
-                className="inline-flex items-center gap-[8px] mt-[14px] bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-medium hover:bg-[#E0E7CE] cursor-pointer disabled:opacity-60"
-              >
-                {rateCardLoading ? (
-                  <svg className="animate-spin w-[14px] h-[14px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
-                ) : (
-                  <span>{showRateCard ? "▲" : "▼"}</span>
-                )}
-                {showRateCard ? "Hide Shipping Rates" : "View Shipping Rates"}
-              </button>
-
-              {/* Inline Rate Card Table (Issue #14) */}
-              {showRateCard && (
-                <div className="mt-[14px] bg-white border border-[#E2D4B8] rounded-[12px] overflow-hidden text-left">
-                  <div className="bg-[#FAF4E6] border-b border-[#EADFC8] px-[16px] py-[12px] flex items-center justify-between">
-                    <div className="text-[13px] font-semibold text-[#2F3A22]">Shipping Rate Card</div>
-                    <div className="flex items-center gap-4">
-                      <div className="flex items-center gap-1.5">
-                        <input type="checkbox" id="gst_toggle" checked={showGstRates} onChange={(e) => setShowGstRates(e.target.checked)} className="accent-[#546B41] cursor-pointer" />
-                        <label htmlFor="gst_toggle" className="text-[11px] font-medium text-[#546B41] cursor-pointer uppercase tracking-wider">Include 18% GST</label>
-                      </div>
-                      <div className="text-[11px] text-[#8A9270]">Rates per shipment (₹)</div>
-                    </div>
+            <div>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div className="text-[17px] font-bold text-[#2F3A22] tracking-tight">TPL Priorities</div>
+                  <div className="text-[12.5px] text-[#8A9270] mt-[4px]">
+                    Drag to reorder — the first enabled courier is tried first, then the next
                   </div>
-                  {rateCards.length === 0 ? (
-                    <div className="py-[24px] text-center text-[13px] text-[#8A9270]">
-                      No rate cards configured yet. Contact support to set up your rates.
-                    </div>
+                </div>
+                <button
+                  onClick={loadRateCards}
+                  disabled={rateCardLoading}
+                  className="inline-flex items-center gap-[8px] bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-[16px] py-[9px] text-[13px] font-semibold hover:bg-[#E0E7CE] cursor-pointer disabled:opacity-60 shrink-0"
+                >
+                  {rateCardLoading ? (
+                    <svg className="animate-spin w-[14px] h-[14px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" strokeOpacity="0.25" /><path d="M12 2a10 10 0 0110 10" /></svg>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                        <thead>
-                          <tr style={{ background: "#FFF8EC" }}>
-                            {["Courier", "Zone", "0.5 kg", "1 kg", "2 kg", "5 kg"].map(h => (
-                              <th key={h} style={{ padding: "10px 14px", textAlign: "left", fontWeight: 700, color: "#8A9270", textTransform: "uppercase", letterSpacing: ".06em", fontSize: 10, borderBottom: "1px solid #EADFC8" }}>{h}</th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rateCards.map((rc: any, i: number) => (
-                            <tr key={i} style={{ borderBottom: "1px solid #F0E8D6" }}>
-                              <td style={{ padding: "10px 14px", fontWeight: 600, color: "#2F3A22" }}>{rc.courier_name}</td>
-                              <td style={{ padding: "10px 14px", color: "#6B7556" }}>{rc.zone || "All"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.base_rate != null ? (parseFloat(rc.base_rate) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_1kg != null ? (parseFloat(rc.rate_1kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_2kg != null ? (parseFloat(rc.rate_2kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
-                              <td style={{ padding: "10px 14px", fontFamily: "monospace", color: "#2F3A22" }}>₹{rc.rate_5kg != null ? (parseFloat(rc.rate_5kg) * (showGstRates ? 1.18 : 1)).toFixed(2) : "—"}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    <span className="text-[10px]">{showRateCard ? "▲" : "▼"}</span>
                   )}
+                  {showRateCard ? "Hide Shipping Rates" : "View Shipping Rates"}
+                </button>
+              </div>
+
+              {/* Shipping Rate Card — seller's own rate if set at KYC, else Global Rate */}
+              {showRateCard && (
+                <div className="mt-[18px] pt-[18px] border-t border-[#EADFC8]">
+                  <SellerRateCard
+                    rates={rateCards}
+                    gstPercent={gstPercent}
+                    includeGst={showGstRates}
+                    onIncludeGstChange={setShowGstRates}
+                  />
                 </div>
               )}
-              <div className="border border-[#EADFC8] rounded-[12px] p-[14px] mt-[14px] flex flex-col gap-[10px] bg-white text-left">
+
+              {/* ── Courier priority order ── */}
+              <div className="mt-[22px] pt-[18px] border-t border-[#EADFC8]">
+                <div className="text-[13px] font-bold text-[#2F3A22] mb-[3px]">Priority Order</div>
+                <div className="text-[11.5px] text-[#8A9270] mb-[12px]">
+                  Position 1 is tried first. Turn a courier off to skip it entirely.
+                </div>
+              </div>
+              <div className="border border-[#EADFC8] rounded-[12px] p-[14px] flex flex-col gap-[10px] bg-white text-left">
                 {tplList.map((t, index) => (
                   <div
                     key={t.id}
@@ -802,43 +783,76 @@ export default function ProfilePage() {
                     onDragOver={handleDragOver}
                     onDrop={(e) => handleDrop(e, index)}
                     onDragEnd={handleDragEnd}
-                    className={`flex items-center gap-[12px] bg-[#FFF8EC] border rounded-[9px] p-[12px_14px] transition-all cursor-grab active:cursor-grabbing ${
-                      draggedItemIndex === index ? "border-[#546B41] shadow-md opacity-75" : "border-[#E2D4B8]"
+                    className={`group flex items-center gap-[12px] border rounded-[10px] px-[14px] py-[11px] transition-all cursor-grab active:cursor-grabbing ${
+                      draggedItemIndex === index
+                        ? "border-[#546B41] shadow-md opacity-75 bg-white"
+                        : t.is_enabled
+                          ? "border-[#E2D4B8] bg-[#FFF8EC] hover:border-[#D8CBAE]"
+                          : "border-[#EADFC8] bg-[#FAF7EF]"
                     }`}
                   >
-                    <span className="w-[26px] h-[26px] rounded-[7px] bg-[#546B41] text-[#FFF8EC] flex items-center justify-center text-[13px] font-bold font-mono shrink-0">
+                    <span className="text-[#C7BCA0] text-[15px] select-none leading-none group-hover:text-[#8A9270] transition-colors" title="Drag to reorder">
+                      ⠿
+                    </span>
+                    <span
+                      className={`w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-[12.5px] font-bold font-mono-nb shrink-0 ${
+                        t.is_enabled
+                          ? "bg-[#546B41] text-[#FFF8EC]"
+                          : "bg-[#E2D4B8] text-[#8A9270]"
+                      }`}
+                    >
                       {index + 1}
                     </span>
-                    <div className="flex flex-col text-[#8A9270] text-[10px] leading-none select-none">
+                    <span
+                      className={`text-[13.5px] font-semibold tracking-[0.2px] truncate ${
+                        t.is_enabled ? "text-[#2F3A22]" : "text-[#A0A88D]"
+                      }`}
+                    >
+                      {t.name}
+                    </span>
+                    {!t.is_enabled && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#A59A7E] bg-white border border-[#E2D4B8] rounded-[5px] px-[6px] py-[2px] shrink-0">
+                        Off
+                      </span>
+                    )}
+
+                    <div className="ml-auto flex items-center gap-[10px] shrink-0">
+                      <div className="flex flex-col gap-[2px] leading-none select-none">
+                        <button
+                          onClick={() => moveTplUp(index)}
+                          disabled={index === 0}
+                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                          title="Move up in priority"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          onClick={() => moveTplDown(index)}
+                          disabled={index === tplList.length - 1}
+                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                          title="Move down in priority"
+                        >
+                          ▼
+                        </button>
+                      </div>
                       <button
-                        onClick={() => moveTplUp(index)}
-                        disabled={index === 0}
-                        className="hover:text-[#546B41] disabled:opacity-30 cursor-pointer"
-                        title="Move Up in priority"
-                      >
-                        ▲
-                      </button>
-                      <button
-                        onClick={() => moveTplDown(index)}
-                        disabled={index === tplList.length - 1}
-                        className="hover:text-[#546B41] disabled:opacity-30 cursor-pointer"
-                        title="Move Down in priority"
-                      >
-                        ▼
-                      </button>
-                    </div>
-                    <span className="text-[#8A9270] text-[15px] select-none">≡</span>
-                    <span className={`text-[13px] font-semibold tracking-[0.3px] ${t.is_enabled ? 'text-[#2F3A22]' : 'text-[#A0A88D] line-through'}`}>{t.name}</span>
-                    <div className="ml-auto flex items-center">
-                      <button 
                         onClick={() => toggleTplEnabled(index)}
-                        className={`relative w-[34px] h-[20px] rounded-full transition-colors ${t.is_enabled ? 'bg-[#546B41]' : 'bg-[#D1D5CB]'}`}
+                        title={t.is_enabled ? "Turn this courier off" : "Turn this courier on"}
+                        className={`relative w-[34px] h-[20px] rounded-full transition-colors cursor-pointer ${t.is_enabled ? "bg-[#546B41]" : "bg-[#D8CBAE]"}`}
                       >
-                        <span className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${t.is_enabled ? 'translate-x-[14px]' : 'translate-x-0'}`}></span>
+                        <span className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${t.is_enabled ? "translate-x-[14px]" : "translate-x-0"}`}></span>
                       </button>
                     </div>
                   </div>
                 ))}
+                {tplList.length === 0 && (
+                  <div className="py-[26px] text-center">
+                    <div className="text-[12.5px] font-semibold text-[#2F3A22]">No couriers assigned</div>
+                    <div className="text-[11.5px] text-[#8A9270] mt-[3px]">
+                      Your account manager enables couriers during onboarding.
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

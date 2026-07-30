@@ -19,7 +19,6 @@ DO $$ BEGIN CREATE TYPE ndr_action AS ENUM ('reattempt','update_address','hold',
 DO $$ BEGIN CREATE TYPE pickup_status AS ENUM ('scheduled','picked_up','failed','cancelled'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE cod_settlement_status AS ENUM ('pending','processing','settled','on_hold','disputed'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE courier_status AS ENUM ('active','inactive','testing','error'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE TYPE margin_type AS ENUM ('fixed','percentage'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_status AS ENUM ('open','in_progress','escalated','closed'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_priority AS ENUM ('low','medium','high','critical'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE payment_cycle AS ENUM ('D1','D2','D3','weekly','custom'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -79,6 +78,7 @@ CREATE TABLE IF NOT EXISTS sellers (
   bank_account_number VARCHAR(50),
   bank_ifsc VARCHAR(20),
   auto_allocate_courier BOOLEAN DEFAULT true,
+  is_prime BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -142,47 +142,78 @@ CREATE TABLE IF NOT EXISTS merchant_courier_access (
   UNIQUE(seller_id, courier_id)
 );
 
-CREATE TABLE IF NOT EXISTS rate_cards (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  courier_id UUID REFERENCES couriers(id) ON DELETE CASCADE,
-  zone_from VARCHAR(10) NOT NULL DEFAULT 'ALL',
-  zone_to VARCHAR(10) NOT NULL DEFAULT 'ALL',
-  min_weight_kg DECIMAL(8,3) NOT NULL DEFAULT 0,
-  max_weight_kg DECIMAL(8,3) NOT NULL DEFAULT 50,
-  base_rate DECIMAL(10,2) NOT NULL,
-  additional_rate_per_kg DECIMAL(10,2) DEFAULT 0,
-  cod_charge_fixed DECIMAL(10,2) DEFAULT 0,
-  cod_charge_pct DECIMAL(5,2) DEFAULT 0,
-  is_active BOOLEAN DEFAULT true,
-  created_at TIMESTAMPTZ DEFAULT NOW()
+-- ── RATES — three tiers ────────────────────────────────────────
+--   base_rates    floor / cost price  (Super Admin only; seller rate can
+--                                      never be set below this)
+--   global_rates  default sell price  (Super Admin manages, Master Admin
+--                                      reads, new sellers are charged this)
+--   seller_rates  per-seller override (set by sales exec during KYC)
+-- All three share the same shape: one row per (courier, weight_slab_kg).
+--   fwd_rate  → freight for that slab
+--   addl_rate → per additional 0.50 kg, used only above the largest slab
+CREATE TABLE IF NOT EXISTS base_rates (
+  id               UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  courier_id       UUID NOT NULL REFERENCES couriers(id) ON DELETE CASCADE,
+  weight_slab_kg   DECIMAL(8,3)  NOT NULL CHECK (weight_slab_kg > 0),
+  fwd_rate         DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (fwd_rate >= 0),
+  addl_rate        DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (addl_rate >= 0),
+  cod_charge_fixed DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (cod_charge_fixed >= 0),
+  cod_charge_pct   DECIMAL(5,2)  NOT NULL DEFAULT 0 CHECK (cod_charge_pct >= 0 AND cod_charge_pct <= 100),
+  is_active        BOOLEAN NOT NULL DEFAULT true,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (courier_id, weight_slab_kg)
 );
-CREATE INDEX IF NOT EXISTS idx_rc_courier ON rate_cards(courier_id);
+CREATE INDEX IF NOT EXISTS idx_base_rates_courier ON base_rates(courier_id, weight_slab_kg);
 
--- Seed sane default rate cards so orders can be priced out of the box
-INSERT INTO rate_cards (courier_id, base_rate, additional_rate_per_kg, cod_charge_fixed, cod_charge_pct)
-SELECT id, CASE code
+CREATE TABLE IF NOT EXISTS global_rates (
+  id               UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  courier_id       UUID NOT NULL REFERENCES couriers(id) ON DELETE CASCADE,
+  weight_slab_kg   DECIMAL(8,3)  NOT NULL CHECK (weight_slab_kg > 0),
+  fwd_rate         DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (fwd_rate >= 0),
+  addl_rate        DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (addl_rate >= 0),
+  cod_charge_fixed DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (cod_charge_fixed >= 0),
+  cod_charge_pct   DECIMAL(5,2)  NOT NULL DEFAULT 0 CHECK (cod_charge_pct >= 0 AND cod_charge_pct <= 100),
+  is_active        BOOLEAN NOT NULL DEFAULT true,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (courier_id, weight_slab_kg)
+);
+CREATE INDEX IF NOT EXISTS idx_global_rates_courier ON global_rates(courier_id, weight_slab_kg);
+
+CREATE TABLE IF NOT EXISTS seller_rates (
+  id               UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  seller_id        UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  courier_id       UUID NOT NULL REFERENCES couriers(id) ON DELETE CASCADE,
+  weight_slab_kg   DECIMAL(8,3)  NOT NULL CHECK (weight_slab_kg > 0),
+  fwd_rate         DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (fwd_rate >= 0),
+  addl_rate        DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (addl_rate >= 0),
+  cod_charge_fixed DECIMAL(10,2) NOT NULL DEFAULT 0 CHECK (cod_charge_fixed >= 0),
+  cod_charge_pct   DECIMAL(5,2)  NOT NULL DEFAULT 0 CHECK (cod_charge_pct >= 0 AND cod_charge_pct <= 100),
+  is_active        BOOLEAN NOT NULL DEFAULT true,
+  set_by           UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (seller_id, courier_id, weight_slab_kg)
+);
+CREATE INDEX IF NOT EXISTS idx_seller_rates_lookup ON seller_rates(seller_id, courier_id, weight_slab_kg);
+
+-- Seed a default 1 kg slab per courier so orders can be priced out of the box
+INSERT INTO base_rates (courier_id, weight_slab_kg, fwd_rate, addl_rate, cod_charge_fixed, cod_charge_pct)
+SELECT id, 1.000, CASE code
     WHEN 'delhivery' THEN 60 WHEN 'bluedart' THEN 125 WHEN 'dtdc' THEN 82
     WHEN 'ekart' THEN 65 WHEN 'shadowfax' THEN 70 WHEN 'xpressbees' THEN 78
     WHEN 'ecomexpress' THEN 64 WHEN 'amazon_shipping' THEN 90
     WHEN 'gati' THEN 58 WHEN 'india_post' THEN 35 WHEN 'dlh' THEN 68
     ELSE 70 END,
-  18, 15, 1.5
+  9, 15, 1.5
 FROM couriers
-WHERE NOT EXISTS (SELECT 1 FROM rate_cards WHERE rate_cards.courier_id = couriers.id);
+ON CONFLICT (courier_id, weight_slab_kg) DO NOTHING;
 
-CREATE TABLE IF NOT EXISTS margin_settings (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  seller_id UUID REFERENCES sellers(id) ON DELETE CASCADE,
-  courier_id UUID REFERENCES couriers(id) ON DELETE CASCADE,
-  margin_type margin_type NOT NULL DEFAULT 'fixed',
-  margin_value DECIMAL(10,2) NOT NULL DEFAULT 5,
-  is_active BOOLEAN DEFAULT true,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
--- Global default margin (seller_id and courier_id NULL = applies to everyone)
-INSERT INTO margin_settings (seller_id, courier_id, margin_type, margin_value)
-SELECT NULL, NULL, 'fixed', 5
-WHERE NOT EXISTS (SELECT 1 FROM margin_settings WHERE seller_id IS NULL AND courier_id IS NULL);
+INSERT INTO global_rates (courier_id, weight_slab_kg, fwd_rate, addl_rate, cod_charge_fixed, cod_charge_pct)
+SELECT courier_id, weight_slab_kg, fwd_rate + 5, addl_rate, cod_charge_fixed, cod_charge_pct
+FROM base_rates
+ON CONFLICT (courier_id, weight_slab_kg) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS pincode_master (
   pincode VARCHAR(10) PRIMARY KEY,
