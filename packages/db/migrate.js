@@ -2,7 +2,10 @@
 /**
  * Applies all SQL files in packages/db/migrations/ in filename order.
  * Usage: npm run db:migrate
- * Safe to re-run — all migration SQL is idempotent.
+ *
+ * Tracks applied migrations in a `schema_migrations` table so re-running is
+ * safe — only unapplied files are executed.  Each migration runs inside its
+ * own transaction; a failure rolls back that file and stops the runner.
  */
 const fs   = require('fs');
 const path = require('path');
@@ -50,22 +53,63 @@ async function main() {
 
   const client = new Client({
     connectionString: databaseUrl,
-    ssl: databaseUrl.includes('localhost') || databaseUrl.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+    ssl: databaseUrl.includes('localhost') || databaseUrl.includes('127.0.0.1')
+      ? false
+      : { rejectUnauthorized: false },
   });
   await client.connect();
 
+  // ── Ensure tracking table exists ──────────────────────────────
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      filename   TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  // ── Load already-applied migrations ───────────────────────────
+  const { rows } = await client.query('SELECT filename FROM schema_migrations');
+  const applied = new Set(rows.map(r => r.filename));
+
+  let skipped = 0;
+  let ran     = 0;
+
   for (const file of files) {
+    if (applied.has(file)) {
+      console.log(`  ⏭  Skipping ${file} (already applied)`);
+      skipped++;
+      continue;
+    }
+
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
     console.log(`Applying ${file}...`);
-    await client.query(sql);
-    console.log(`  ✓ Done`);
+
+    // Each migration in its own transaction — failure rolls back cleanly.
+    try {
+      await client.query('BEGIN');
+      await client.query(sql);
+      await client.query(
+        'INSERT INTO schema_migrations (filename) VALUES ($1)',
+        [file]
+      );
+      await client.query('COMMIT');
+      console.log(`  ✓ Done`);
+      ran++;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      console.error(`\n❌ Migration failed: ${err.message}`);
+      console.error(`   File: ${file}`);
+      await client.end();
+      process.exit(1);
+    }
   }
 
-  console.log(`\n✅ ${files.length} migration(s) applied.`);
+  console.log(`\n✅ ${ran} migration(s) applied, ${skipped} skipped.`);
   await client.end();
 }
 
 main().catch(err => {
-  console.error('❌ Migration failed:', err.message);
+  console.error('❌ Unexpected error:', err.message);
   process.exit(1);
 });
+

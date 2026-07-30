@@ -38,7 +38,7 @@ SELECT s.id,
        s.credit_limit,
        'active',
        CASE WHEN s.payment_cycle IN ('D1', 'D2', 'weekly')
-            THEN s.payment_cycle::credit_billing_cycle
+            THEN s.payment_cycle::text::credit_billing_cycle
             ELSE 'D2'::credit_billing_cycle END
   FROM sellers s
  WHERE COALESCE(s.credit_limit, 0) > 0
