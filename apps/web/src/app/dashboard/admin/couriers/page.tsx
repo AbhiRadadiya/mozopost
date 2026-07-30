@@ -8,7 +8,6 @@ interface Courier {
   name: string;
   code: string;
   status: string;
-  isLive: boolean;
 }
 
 export default function CourierIntegrationsPage() {
@@ -34,7 +33,6 @@ export default function CourierIntegrationsPage() {
   }
 
   const active = couriers.filter((c) => c.status === "active");
-  const live = couriers.filter((c) => c.isLive);
 
   return (
     <div className="animate-fade-up  mx-auto space-y-6">
@@ -54,16 +52,6 @@ export default function CourierIntegrationsPage() {
         </div>
       </div>
 
-      {/* Info Banner */}
-      <div className="p-4 rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] text-sm text-[#4338CA]">
-        <span className="font-bold">ℹ Info:</span> Couriers marked{" "}
-        <strong>LIVE</strong> have API keys configured in{" "}
-        <code className="font-mono bg-[#E0E7FF] px-1 rounded text-xs">
-          apps/api/.env
-        </code>
-        . Couriers marked <strong>Mock</strong> generate realistic fake AWBs for
-        end-to-end testing.
-      </div>
 
       {error && (
         <div className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B]">
@@ -89,14 +77,6 @@ export default function CourierIntegrationsPage() {
             {active.length}
           </div>
         </div>
-        <div className="bg-white p-5 rounded-2xl border border-[#E5E8EF] shadow-sm">
-          <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-2">
-            Live API
-          </div>
-          <div className="text-2xl font-bold text-[#4F46E5] font-mono">
-            {live.length}
-          </div>
-        </div>
       </div>
 
       <div className="bg-white rounded-2xl border border-[#E5E8EF] shadow-sm overflow-hidden">
@@ -119,9 +99,6 @@ export default function CourierIntegrationsPage() {
                     Code
                   </th>
                   <th className="px-5 py-3.5 text-left text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                    Mode
-                  </th>
-                  <th className="px-5 py-3.5 text-left text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                     Status
                   </th>
                 </tr>
@@ -137,16 +114,6 @@ export default function CourierIntegrationsPage() {
                     </td>
                     <td className="px-5 py-3.5 text-sm font-mono font-bold text-[#4F46E5]">
                       {c.code}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${c.isLive ? "bg-[#D1FAE5] text-[#065F46]" : "bg-[#FEF9C3] text-[#854D0E]"}`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${c.isLive ? "bg-[#16A34A]" : "bg-[#CA8A04]"}`}
-                        ></span>
-                        {c.isLive ? "LIVE" : "Mock"}
-                      </span>
                     </td>
                     <td className="px-5 py-3.5">
                       <span

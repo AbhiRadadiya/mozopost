@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { env, isCourierLive } from '../config/env';
+import { env } from '../config/env';
 import { CourierFactory } from './core/CourierFactory';
 import { UnifiedOrderData } from './core/CourierProvider';
 
@@ -38,7 +38,6 @@ export interface BookingResult {
   success: boolean;
   awbNumber?: string;
   error?: string;
-  mock: boolean;
   labelUrl?: string;
 }
 
@@ -53,7 +52,6 @@ export interface TrackingResult {
   awbNumber: string;
   currentStatus: string;
   events: TrackingEvent[];
-  mock: boolean;
 }
 
 /**
@@ -97,23 +95,19 @@ export class CourierAdapter {
         };
         const result = await provider.createShipment(unifiedOrder);
         // Ekart, Delhivery, and XpressBees are now live integrations via their unified providers
-        // We will no longer force Ekart as mock.
-        const isMock = false; 
-        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, mock: isMock, labelUrl: result.label_url };
+        // Ekart, Delhivery, and XpressBees are now live integrations via their unified providers
+        return { success: result.success, awbNumber: result.awb_number, error: result.error_message, labelUrl: result.label_url };
       } catch (err: any) {
-        return { success: false, error: err.message, mock: false };
+        return { success: false, error: err.message };
       }
     }
 
-    if (isCourierLive(this.code as any)) {
-      try {
-        return await this.bookLive(input);
-      } catch (err: any) {
-        console.error(`[courier:${this.code}] live booking failed, falling back is disabled by design:`, err.message);
-        return { success: false, error: err.message, mock: false };
-      }
+    try {
+      return await this.bookLive(input);
+    } catch (err: any) {
+      console.error(`[courier:${this.code}] live booking failed:`, err.message);
+      return { success: false, error: err.message };
     }
-    return this.bookMock(input);
   }
 
   async track(awbNumber: string): Promise<TrackingResult> {
@@ -123,48 +117,25 @@ export class CourierAdapter {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
         const trackRes = await provider.trackShipment(awbNumber);
-        const isMock = false;
         return {
           awbNumber,
           currentStatus: trackRes.current_status,
-          events: [{ status: trackRes.current_status, location: trackRes.location || '', description: trackRes.raw_status, timestamp: new Date(trackRes.timestamp) }],
-          mock: isMock
+          events: [{ status: trackRes.current_status, location: trackRes.location || '', description: trackRes.raw_status, timestamp: new Date(trackRes.timestamp) }]
         };
       } catch (err) {
-        return { awbNumber, currentStatus: 'unknown', events: [], mock: false };
+        return { awbNumber, currentStatus: 'unknown', events: [] };
       }
     }
 
-    if (isCourierLive(this.code as any)) {
-      try {
-        return await this.trackLive(awbNumber);
-      } catch (err: any) {
-        console.error(`[courier:${this.code}] live tracking failed:`, err.message);
-        return { awbNumber, currentStatus: 'unknown', events: [], mock: false };
-      }
+    try {
+      return await this.trackLive(awbNumber);
+    } catch (err: any) {
+      console.error(`[courier:${this.code}] live tracking failed:`, err.message);
+      return { awbNumber, currentStatus: 'unknown', events: [] };
     }
-    return this.trackMock(awbNumber);
   }
 
-  // ── MOCK IMPLEMENTATIONS (used when no API key is configured) ──────
-  private bookMock(input: BookingInput): BookingResult {
-    const prefix = this.code.slice(0, 3).toUpperCase();
-    const awb = `${prefix}${Date.now().toString().slice(-9)}`;
-    return { success: true, awbNumber: awb, mock: true };
-  }
 
-  private trackMock(awbNumber: string): TrackingResult {
-    // Deterministic fake progression based on AWB so refreshing the page
-    // shows a stable, increasingly-advanced timeline (useful for demos).
-    const now = Date.now();
-    const events: TrackingEvent[] = [
-      { status: 'booked', location: 'Origin Hub', description: 'Shipment booked', timestamp: new Date(now - 3 * 86400000) },
-      { status: 'picked', location: 'Origin Hub', description: 'Picked up from seller', timestamp: new Date(now - 2.5 * 86400000) },
-      { status: 'in_transit', location: 'Transit Hub', description: 'In transit to destination', timestamp: new Date(now - 1.5 * 86400000) },
-      { status: 'out_for_delivery', location: 'Destination Hub', description: 'Out for delivery', timestamp: new Date(now - 3600000) },
-    ];
-    return { awbNumber, currentStatus: 'out_for_delivery', events, mock: true };
-  }
 
   // ── LIVE IMPLEMENTATIONS (fill in once you have courier API access) ─
   private async bookLive(input: BookingInput): Promise<BookingResult> {
@@ -172,16 +143,14 @@ export class CourierAdapter {
       // Add real implementations for other couriers here following the
       // same pattern once you have their API documentation + test creds.
       default:
-        // No live implementation written yet for this courier code —
-        // safe fallback to mock so the order flow doesn't break.
-        return this.bookMock(input);
+        throw new Error(`Integration for courier ${this.code} is not fully implemented yet.`);
     }
   }
 
   private async trackLive(awbNumber: string): Promise<TrackingResult> {
     switch (this.code) {
       default:
-        return this.trackMock(awbNumber);
+        throw new Error(`Integration for courier ${this.code} is not fully implemented yet.`);
     }
   }
 }

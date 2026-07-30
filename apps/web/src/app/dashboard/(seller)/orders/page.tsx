@@ -13,7 +13,7 @@ import { BulkUploadModal } from './BulkUploadModal';
    ───────────────────────────────────────────────────────── */
 interface Courier {
   id: string; name: string; code: string;
-  is_enabled: boolean; isLive: boolean;
+  is_enabled: boolean;
 }
 interface FraudFlag { type: 'error' | 'warning'; code: string; message: string; }
 interface FraudResult {
@@ -712,7 +712,6 @@ export default function OrdersPage() {
 
   useEffect(() => {
     api.get('/couriers').then(r => setCouriers(r.data.couriers?.filter((c: Courier) => c.is_enabled !== false) || []));
-    api.get('/orders/counts').then(r => setCounts(r.data.counts || {}));
   }, []);
 
   useEffect(() => { load(); }, [status, page]);
@@ -730,6 +729,9 @@ export default function OrdersPage() {
       if (search) params.search = search;
       const { data } = await api.get('/orders', { params });
       setOrders(data.data); setMeta(data.meta);
+      
+      // Refresh counts real-time when list updates
+      api.get('/orders/counts').then(r => setCounts(r.data.counts || {}));
     } catch (err) { setError(apiErrorMessage(err)); }
     finally { setLoading(false); }
   }

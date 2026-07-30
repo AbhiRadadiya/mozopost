@@ -34,7 +34,7 @@ trackingRouter.get(
           await query(
             `INSERT INTO tracking_events (order_id, status, location, description, event_timestamp, source)
              VALUES ($1,$2,$3,$4,$5,$6)`,
-            [order.id, ev.status, ev.location, ev.description, ev.timestamp, live.mock ? 'mock' : 'live'],
+            [order.id, ev.status, ev.location, ev.description, ev.timestamp, 'live'],
           );
         }
       }

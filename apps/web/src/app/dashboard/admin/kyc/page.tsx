@@ -1,60 +1,87 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
 import { Modal } from "@/components/ui/Modal";
+import {
+  CourierDraft,
+  CourierRateSetup,
+  areDraftsValid,
+  buildSellerRatesPayload,
+} from "./CourierRateSetup";
+
+/** Matches the payment_cycle values the API accepts. */
+const PAYMENT_CYCLES = [
+  { id: "D1", label: "Daily (D+1)" },
+  { id: "D2", label: "Daily (D+2)" },
+  { id: "D3", label: "Daily (D+3)" },
+  { id: "weekly", label: "Weekly" },
+  { id: "custom", label: "Custom" },
+] as const;
+
+/** Legacy rows stored 'Weekly'/'WEEKLY' — normalise so the pill selects. */
+function normalisePaymentCycle(raw?: string | null): string {
+  if (!raw) return "weekly";
+  const match = PAYMENT_CYCLES.find((c) => c.id.toLowerCase() === raw.toLowerCase());
+  return match ? match.id : "weekly";
+}
+
+interface StaffOption {
+  id: string;
+  name: string;
+  email: string;
+}
 
 export default function KycPage() {
   const [merchants, setMerchants] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  
+
   const [activeTab, setActiveTab] = useState("Pending");
   const [modal, setModal] = useState<"approve" | "reject" | null>(null);
   const [selectedSeller, setSelectedSeller] = useState<any>(null);
-  const [actionLoading, setActionLoading] = useState(false);
-  
-  const [couriers, setCouriers] = useState<any[]>([]);
+  const [pendingAction, setPendingAction] = useState<"approve" | "reject" | "hold" | null>(null);
+  const [staff, setStaff] = useState<StaffOption[]>([]);
 
-  // Rate Modal State
-  const [rateMode, setRateMode] = useState<"margin" | "custom">("margin");
-  const [marginValue, setMarginValue] = useState("");
-  const [selectedCouriers, setSelectedCouriers] = useState<string[]>([]);
-  const [baseRate, setBaseRate] = useState("");
-  const [additionalRate, setAdditionalRate] = useState("");
-  const [codFixed, setCodFixed] = useState("");
-  const [codPct, setCodPct] = useState("");
-  
-  // Advanced KYC Modal States
+  // Onboard & Approve modal state
   const [kycDocs, setKycDocs] = useState<Record<string, boolean>>({});
-  const [paymentCycle, setPaymentCycle] = useState<string>("Weekly");
+  const [paymentCycle, setPaymentCycle] = useState<string>("weekly");
   const [creditLimit, setCreditLimit] = useState<number>(0);
   const [autoRecoverCod, setAutoRecoverCod] = useState<boolean>(true);
+  const [isPrime, setIsPrime] = useState<boolean>(false);
   const [accountManager, setAccountManager] = useState<string>("");
   const [salesManager, setSalesManager] = useState<string>("");
-  const [courierRates, setCourierRates] = useState<Record<string, number>>({});
-  // Reject Modal State
+  const [rateDrafts, setRateDrafts] = useState<Record<string, CourierDraft>>({});
+
+  // Reject modal state
   const [rejectReason, setRejectReason] = useState("");
 
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [{ data: mData }, { data: cData }] = await Promise.all([
+      const [{ data: mData }, staffRes] = await Promise.all([
         api.get("/admin/merchants"),
-        api.get("/couriers")
+        api.get("/admin/staff").catch(() => ({ data: { staff: [] } })),
       ]);
-      setMerchants(mData.merchants);
-      setCouriers(cData.couriers);
+      setMerchants(mData.merchants || []);
+      setStaff(
+        (staffRes.data.staff || []).map((s: any) => ({
+          id: s.id,
+          name: [s.first_name, s.last_name].filter(Boolean).join(" ") || s.email,
+          email: s.email,
+        })),
+      );
+      setError("");
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const pending = merchants.filter((m) => ["pending", "submitted", "pending_kyc"].includes(m.kyc_status) || m.status === "pending_kyc");
   const approved = merchants.filter((m) => m.kyc_status === "verified");
@@ -62,91 +89,105 @@ export default function KycPage() {
 
   const displayList = activeTab === "Pending" ? pending : activeTab === "Approved" ? approved : rejected;
 
+  const enabledCourierCount = Object.values(rateDrafts).filter(
+    (d) => d.enabled && d.slabs.length > 0,
+  ).length;
+  const allDocsVerified = Object.values(kycDocs).filter(Boolean).length === 4;
+  /** False while any seller rate sits below its base-rate floor. */
+  const ratesValid = areDraftsValid(rateDrafts);
+  const canApprove = allDocsVerified && enabledCourierCount > 0 && ratesValid;
+
   async function handleApprove() {
-    if (!selectedSeller) return;
-    setActionLoading(true);
+    if (!selectedSeller || pendingAction) return;
+    setPendingAction("approve");
+    setError("");
     try {
-      if (rateMode === "margin" && marginValue) {
-        await api.post("/admin/margins", {
-          sellerId: selectedSeller.id,
-          marginType: "flat",
-          marginValue: parseFloat(marginValue),
-        });
-      } else if (rateMode === "custom" && selectedCouriers.length > 0) {
-        await Promise.all(selectedCouriers.map(cid => 
-          api.post("/admin/rate-cards", {
-            sellerId: selectedSeller.id,
-            courierIds: [cid],
-            baseRate: courierRates[cid] || 0,
-            additionalRatePerKg: 0,
-            codChargeFixed: 0,
-            codChargePct: 0,
-          })
-        ));
-      }
-      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, { 
+      // 1. Seller rates + courier access (validated against base rates server-side)
+      await api.post(`/admin/seller-rates/${selectedSeller.id}`, buildSellerRatesPayload(rateDrafts));
+
+      // 2. KYC verdict + commercial terms
+      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
         kycStatus: "verified",
         paymentCycle,
         creditLimit,
         autoRecoverCod,
+        isPrime,
         accountManagerId: accountManager || null,
-        salesManagerId: salesManager || null
+        salesManagerId: salesManager || null,
       });
+
       await load();
       setModal(null);
     } catch (err) {
-      alert(apiErrorMessage(err));
+      setError(apiErrorMessage(err));
     } finally {
-      setActionLoading(false);
+      setPendingAction(null);
     }
   }
 
   async function handleReject() {
-    if (!selectedSeller) return;
-    setActionLoading(true);
+    if (!selectedSeller || pendingAction) return;
+    setPendingAction("reject");
+    setError("");
     try {
-      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, { kycStatus: "rejected", reason: rejectReason });
+      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
+        kycStatus: "rejected",
+        reason: rejectReason,
+      });
       await load();
       setModal(null);
     } catch (err) {
-      alert(apiErrorMessage(err));
+      setError(apiErrorMessage(err));
     } finally {
-      setActionLoading(false);
+      setPendingAction(null);
     }
   }
 
+  /**
+   * "Hold" keeps the application in review — kyc_status has no 'hold' value,
+   * so it maps to 'submitted' and the commercial terms entered so far are saved.
+   */
   async function handleHold() {
-    if (!selectedSeller) return;
-    setActionLoading(true);
+    if (!selectedSeller || pendingAction) return;
+    setPendingAction("hold");
+    setError("");
     try {
-      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, { kycStatus: "hold" });
+      await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
+        kycStatus: "submitted",
+        paymentCycle,
+        creditLimit,
+        autoRecoverCod,
+        isPrime,
+        accountManagerId: accountManager || null,
+        salesManagerId: salesManager || null,
+      });
       await load();
       setModal(null);
     } catch (err) {
-      alert(apiErrorMessage(err));
+      setError(apiErrorMessage(err));
     } finally {
-      setActionLoading(false);
+      setPendingAction(null);
     }
   }
-
 
   function openApproveModal(seller: any) {
     setSelectedSeller(seller);
-    setRateMode("margin");
-    setMarginValue("");
-    setSelectedCouriers([]);
-    setBaseRate("");
-    setAdditionalRate("");
-    setCodFixed("");
-    setCodPct("");
-    setPaymentCycle(seller.payment_cycle || "weekly");
-    setCreditLimit(seller.credit_limit || 0);
+    setKycDocs({});
+    setRateDrafts({});
+    setPaymentCycle(normalisePaymentCycle(seller.payment_cycle));
+    setCreditLimit(Number(seller.credit_limit) || 0);
+    setAutoRecoverCod(seller.auto_recover_cod !== false);
+    setIsPrime(seller.is_prime === true);
+    setAccountManager(seller.account_manager_id || "");
+    setSalesManager(seller.sales_manager_id || "");
+    setError("");
     setModal("approve");
   }
 
   function openRejectModal(seller: any) {
     setSelectedSeller(seller);
     setRejectReason("");
+    setError("");
     setModal("reject");
   }
 
@@ -233,9 +274,17 @@ export default function KycPage() {
                   <div className="p-[14px] px-[18px] grid grid-cols-2 gap-[9px]">
                     {[
                       { label: "GSTIN", value: m.gstin || "awaiting", ok: !!m.gstin },
-                      { label: "PAN", value: "Not Provided", ok: false }, // Replace with real PAN if available
-                      { label: "Bank A/c", value: "Pending Verification", ok: false }, // Replace with real bank info if available
-                      { label: "Address Proof", value: "electricity_bill.pdf", ok: true },
+                      { label: "PAN", value: m.pan || "awaiting", ok: !!m.pan },
+                      {
+                        label: "Bank A/c",
+                        value: m.bank_account_number || "awaiting",
+                        ok: !!m.bank_account_number,
+                      },
+                      {
+                        label: "Address",
+                        value: m.company_address || "awaiting",
+                        ok: !!m.company_address,
+                      },
                     ].map((d, i) => (
                       <div key={i} className="flex items-center gap-[9px] bg-[#FAF4E6] border border-[#EADFC8] rounded-[8px] p-[9px] px-[11px]">
                         <span className={`text-[14px] flex items-center justify-center w-[16px] ${d.ok ? 'text-[#546B41]' : 'text-[#D97706]'}`}>
@@ -257,7 +306,7 @@ export default function KycPage() {
                       <div className="flex gap-[9px]">
                         <button 
                           onClick={() => openRejectModal(m)}
-                          className="flex-1 text-center border border-[#E3C3B1] text-[#B4623F] rounded-[8px] py-[9px] text-[13px] font-semibold hover:bg-[#F6ECE4] transition-colors"
+                          className="flex-1 text-center border border-[#E3C3B1] bg-white text-[#B4623F] rounded-[8px] py-[9px] text-[13px] font-semibold hover:bg-[#F6ECE4] transition-colors"
                         >
                           Reject
                         </button>
@@ -293,24 +342,40 @@ export default function KycPage() {
             <span className="w-[38px] h-[38px] rounded-[10px] flex items-center justify-center text-[13px] font-semibold font-mono-nb bg-white/20">
               {selectedSeller?.business_name?.substring(0, 2).toUpperCase()}
             </span>
-            <div className="flex-1">
-              <div className="text-[16px] font-bold">Onboard & Approve — {selectedSeller?.business_name}</div>
+            <div className="flex-1 min-w-0">
+              <div className="text-[16px] font-bold truncate">Onboard & Approve — {selectedSeller?.business_name}</div>
               <div className="text-[12px] opacity-80 mt-[2px]">Complete every mandatory step before the merchant can go live</div>
             </div>
-            <span onClick={() => setModal(null)} className="cursor-pointer text-[16px] opacity-85 hover:opacity-100">✕</span>
+
+            {/* Prime Customer — seller-level flag, independent of the steps below */}
+            <div
+              onClick={() => setIsPrime(!isPrime)}
+              title={isPrime ? "Prime Customer — on" : "Prime Customer — off"}
+              className="flex items-center gap-[9px] shrink-0 cursor-pointer select-none rounded-[9px] bg-white/12 hover:bg-white/20 transition-colors px-[11px] py-[7px]"
+            >
+              <span className="text-[12px] font-semibold whitespace-nowrap">Prime Customer</span>
+              <span
+                className={`relative w-[36px] h-[20px] rounded-full transition-colors shrink-0 ${isPrime ? "bg-[#F0C24B]" : "bg-white/30"}`}
+              >
+                <span
+                  className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${isPrime ? "translate-x-[16px]" : "translate-x-0"}`}
+                />
+              </span>
+            </div>
+
+            <span onClick={() => setModal(null)} className="cursor-pointer text-[16px] opacity-85 hover:opacity-100 shrink-0">✕</span>
           </div>
         }
       >
         {/* progress checklist strip */}
         <div className="flex gap-[6px] px-[24px] py-[14px] border-b border-[#EADFC8] shrink-0 bg-[#FAF4E6] overflow-x-auto">
-          {["KYC", "Cycle", "Wallet", "Courier", "Rate"].map((step, i) => {
+          {["KYC", "Cycle", "Wallet", "Courier & Rate"].map((step, i) => {
             let done = false;
-            if (step === "KYC") done = Object.values(kycDocs).filter(Boolean).length === 4;
+            if (step === "KYC") done = allDocsVerified;
             if (step === "Cycle") done = !!paymentCycle;
             if (step === "Wallet") done = true;
-            if (step === "Courier") done = selectedCouriers.length > 0;
-            if (step === "Rate") done = rateMode === "margin" ? !!marginValue : Object.keys(courierRates).length > 0;
-            
+            if (step === "Courier & Rate") done = enabledCourierCount > 0;
+
             return (
               <div key={i} className={`flex items-center gap-[6px] px-[10px] py-[4px] rounded-[8px] text-[11px] font-semibold whitespace-nowrap transition-colors border ${done ? 'bg-[#546B41] text-white border-[#546B41]' : 'bg-white text-[#8A9270] border-[#EADFC8]'}`}>
                 <span>{done ? '✓' : i + 1}</span>{step}
@@ -320,14 +385,20 @@ export default function KycPage() {
         </div>
 
         <div className="px-[24px] py-[20px] overflow-y-auto">
+          {error && (
+            <div className="mb-[16px] rounded-[8px] bg-[#F1E2D8] border border-[#DDBBA8] px-[12px] py-[9px] text-[12.5px] font-medium text-[#B4623F]">
+              ⚠ {error}
+            </div>
+          )}
+
           {/* 1. KYC verification */}
           <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mb-[10px]">① KYC Verification</div>
           <div className="grid grid-cols-2 gap-[9px]">
             {[
-              { id: "gstin", label: "GSTIN", value: selectedSeller?.gstin || "Pending" },
-              { id: "kyc", label: "KYC Docs", value: selectedSeller?.pan ? `PAN: ${selectedSeller.pan}` : "Pending" },
-              { id: "bank", label: "Bank A/c", value: selectedSeller?.bank_account_number ? `A/C: ${selectedSeller.bank_account_number}` : "Pending" },
-              { id: "agreement", label: "Agreement", value: "Digitally Signed" }
+              { id: "gstin", label: "GSTIN", value: selectedSeller?.gstin || "Not provided" },
+              { id: "pan", label: "PAN", value: selectedSeller?.pan ? `PAN: ${selectedSeller.pan}` : "Not provided" },
+              { id: "bank", label: "Bank A/c", value: selectedSeller?.bank_account_number ? `A/C: ${selectedSeller.bank_account_number}` : "Not provided" },
+              { id: "address", label: "Address", value: selectedSeller?.company_address || "Not provided" }
             ].map(doc => {
               const ok = !!kycDocs[doc.id];
               return (
@@ -345,12 +416,7 @@ export default function KycPage() {
           {/* 2. Payment cycle */}
           <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">② Payment / Settlement Cycle</div>
           <div className="flex gap-[8px] flex-wrap">
-            {[
-              { id: "D1", label: "Daily (D+1)" },
-              { id: "D2", label: "Daily (D+2)" },
-              { id: "weekly", label: "Weekly" },
-              { id: "custom", label: "Custom" }
-            ].map(c => (
+            {PAYMENT_CYCLES.map(c => (
               <div key={c.id} onClick={() => setPaymentCycle(c.id)} className={`px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${paymentCycle === c.id ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}>
                 {c.label}
               </div>
@@ -379,96 +445,99 @@ export default function KycPage() {
             </div>
           </div>
 
-          {/* 4. Courier access */}
-          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">④ Courier Access & Seller Rate</div>
-          <div className="flex flex-col gap-[10px]">
-            {couriers.map((c: any) => {
-              const enabled = selectedCouriers.includes(c.id);
-              const rate = courierRates[c.id] || 0;
-              return (
-                <div key={c.id} className={`border rounded-[11px] p-[12px] transition-colors ${enabled ? 'bg-white border-[#546b41] shadow-sm' : 'bg-[#faf4e6] border-[#eadfc8]'}`}>
-                  <div className="flex items-center gap-[11px]">
-                    <span className="w-[32px] h-[32px] rounded-[8px] bg-[#546b41] text-white flex items-center justify-center text-[11px] font-bold font-mono-nb">{c.name.substring(0,2).toUpperCase()}</span>
-                    <div className="flex-1">
-                      <div className="text-[13.5px] font-semibold text-[#2f3a22]">{c.name}</div>
-                    </div>
-                    <div onClick={() => setSelectedCouriers(prev => enabled ? prev.filter(id => id !== c.id) : [...prev, c.id])} className={`w-[42px] h-[24px] rounded-full p-[3px] cursor-pointer transition-colors relative ${enabled ? 'bg-[#546b41]' : 'bg-[#d8cbae]'}`}>
-                      <span className={`absolute top-[3px] w-[18px] h-[18px] bg-white rounded-full transition-all ${enabled ? 'left-[21px]' : 'left-[3px]'}`}></span>
-                    </div>
-                  </div>
-                  {enabled && (
-                    <div className="flex items-center gap-[10px] mt-[12px] pt-[12px] border-t border-dashed border-[#e2d4b8]">
-                      <span className="text-[12px] text-[#6b7556] flex-1">Seller rate (base / 0.5 kg)</span>
-                      {rate > 0 ? (
-                        <div className="flex items-center gap-[8px]">
-                          <span onClick={() => setCourierRates(prev => ({...prev, [c.id]: Math.max(0, (prev[c.id]||0) - 1)}))} className="w-[26px] h-[26px] rounded-[7px] border border-[#e2d4b8] flex items-center justify-center text-[15px] cursor-pointer text-[#6b7556] hover:border-[#d8cbae]">−</span>
-                          <span className="min-w-[58px] text-center font-mono-nb text-[15px] font-bold text-[#546b41]">₹{rate}</span>
-                          <span onClick={() => setCourierRates(prev => ({...prev, [c.id]: (prev[c.id]||0) + 1}))} className="w-[26px] h-[26px] rounded-[7px] border border-[#e2d4b8] flex items-center justify-center text-[15px] cursor-pointer text-[#6b7556] hover:border-[#d8cbae]">+</span>
-                        </div>
-                      ) : (
-                        <div onClick={() => setCourierRates(prev => ({...prev, [c.id]: 45}))} className="border border-[#c8923f] bg-[#f7efda] text-[#a9842e] rounded-[8px] px-[14px] py-[8px] text-[12.5px] font-semibold cursor-pointer hover:bg-[#f2e6c4]">⚠ Tap to set rate</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          {/* 4. Courier access & seller rate */}
+          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[4px]">④ Courier Access &amp; Seller Rate</div>
+          <div className="text-[11.5px] text-[#8a9270] mb-[10px]">
+            Rates prefill from the Global Rate. You can raise them, never below the Base Rate —
+            check <span className="font-semibold text-[#546b41]">Base Rate</span> in the sidebar for
+            the floor. COD charges are set by Super Admin.
           </div>
+          <CourierRateSetup
+            sellerId={modal === "approve" ? (selectedSeller?.id ?? null) : null}
+            drafts={rateDrafts}
+            onDraftsChange={setRateDrafts}
+          />
 
-          {/* 5. Rate Card model */}
-          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">⑤ Rate Card Model</div>
-          <div className="flex gap-[8px] flex-wrap">
-            {[
-              { id: "margin", label: "Global Rate + Margin" },
-              { id: "custom", label: "Custom Rate Card" }
-            ].map(r => (
-              <div key={r.id} onClick={() => setRateMode(r.id as any)} className={`px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${rateMode === r.id ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}>
-                {r.label}
+          {/* 5. Assign managers */}
+          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">
+            ⑤ Assign Managers{" "}
+            <span className="text-[#a59a7e] font-normal normal-case tracking-normal">(optional)</span>
+          </div>
+          <div className="grid grid-cols-2 gap-[12px]">
+            {(
+              [
+                { label: "Account Manager", value: accountManager, set: setAccountManager },
+                { label: "Sales Manager", value: salesManager, set: setSalesManager },
+              ] as const
+            ).map((field) => (
+              <div key={field.label}>
+                <div className="text-[11.5px] text-[#8a9270] mb-[6px]">{field.label}</div>
+                <select
+                  value={field.value}
+                  onChange={(e) => field.set(e.target.value)}
+                  className="w-full bg-white border border-[#E2D4B8] rounded-[8px] px-[12px] py-[8px] text-[13px] text-[#2f3a22] outline-none focus:border-[#546B41] cursor-pointer"
+                >
+                  <option value="">Not assigned</option>
+                  {staff.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} · {s.email}
+                    </option>
+                  ))}
+                </select>
+                {staff.length === 0 && (
+                  <div className="text-[10.5px] text-[#a9842e] mt-[4px]">
+                    No staff accounts yet — add them under Staff.
+                  </div>
+                )}
               </div>
             ))}
           </div>
-          {rateMode === "margin" && (
-            <div className="mt-[10px]">
-              <input 
-                type="number"
-                min="0"
-                className="w-full bg-white border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[13px] outline-none focus:border-[#546B41]" 
-                placeholder="Margin (Flat ₹) e.g. 5.00"
-                value={marginValue}
-                onChange={(e) => setMarginValue(e.target.value)}
-              />
-            </div>
-          )}
-
-          {/* 6. Assign managers */}
-          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">⑥ Assign Managers <span className="text-[#a59a7e] font-normal normal-case tracking-normal">(optional)</span></div>
-          <div className="grid grid-cols-2 gap-[12px]">
-            <div>
-              <div className="text-[11.5px] text-[#8a9270] mb-[6px]">Account Manager</div>
-              <input type="text" placeholder="Manager ID / Email" value={accountManager} onChange={e => setAccountManager(e.target.value)} className="w-full bg-white border border-[#E2D4B8] rounded-[8px] px-[14px] py-[8px] text-[13px] outline-none focus:border-[#546B41]" />
-            </div>
-            <div>
-              <div className="text-[11.5px] text-[#8a9270] mb-[6px]">Sales Manager</div>
-              <input type="text" placeholder="Manager ID / Email" value={salesManager} onChange={e => setSalesManager(e.target.value)} className="w-full bg-white border border-[#E2D4B8] rounded-[8px] px-[14px] py-[8px] text-[13px] outline-none focus:border-[#546B41]" />
-            </div>
-          </div>
-
         </div>
 
         {/* admin controls footer */}
-        <div className="p-[14px] px-[24px] border-t border-[#EADFC8] flex gap-[10px] shrink-0 bg-white">
-          <div onClick={() => setModal("reject")} className="border border-[#e3c3b1] text-[#b4623f] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f6ece4] text-center w-[80px]">Reject</div>
-          <div onClick={handleHold} className="border border-[#e6d6a8] text-[#a9842e] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f7efda] text-center w-[80px]">Hold</div>
-          <div 
-            onClick={() => {
-              if (Object.values(kycDocs).filter(Boolean).length === 4) {
-                handleApprove();
-              }
-            }} 
-            className={`flex-1 text-center rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold transition-colors ${Object.values(kycDocs).filter(Boolean).length === 4 ? 'bg-[#546b41] text-white cursor-pointer hover:bg-[#4a5f37]' : 'bg-[#e9e2d1] text-[#b5af9f] cursor-not-allowed'}`}
+        <div className="p-[14px] px-[24px] border-t border-[#EADFC8] flex gap-[10px] shrink-0 bg-white items-center">
+          <button
+            type="button"
+            onClick={() => setModal("reject")}
+            disabled={pendingAction !== null}
+            className="border border-[#e3c3b1] bg-white text-[#b4623f] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f6ece4] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {actionLoading ? 'Activating...' : 'Activate & Onboard Seller'}
-          </div>
+            Reject
+          </button>
+          <button
+            type="button"
+            onClick={handleHold}
+            disabled={pendingAction !== null}
+            title="Keep in review and save the terms entered so far"
+            className="border border-[#e6d6a8] bg-white text-[#a9842e] rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold cursor-pointer hover:bg-[#f7efda] text-center w-[80px] disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {pendingAction === "hold" ? "…" : "Hold"}
+          </button>
+          <button
+            type="button"
+            onClick={handleApprove}
+            disabled={!canApprove || pendingAction !== null}
+            title={
+              !allDocsVerified
+                ? "Verify all 4 KYC documents first"
+                : enabledCourierCount === 0
+                  ? "Enable at least one courier with rates"
+                  : !ratesValid
+                    ? "A seller rate is below its base rate — fix the red fields"
+                    : "Activate this seller"
+            }
+            className={`flex-1 text-center rounded-[9px] px-[16px] py-[12px] text-[13px] font-semibold transition-colors ${
+              canApprove && pendingAction === null
+                ? "bg-[#546b41] text-white cursor-pointer hover:bg-[#4a5f37]"
+                : "bg-[#e9e2d1] text-[#b5af9f] cursor-not-allowed"
+            }`}
+          >
+            {pendingAction === "approve"
+              ? "Activating…"
+              : !ratesValid
+                ? "Fix rates below base rate"
+                : `Activate & Onboard Seller${enabledCourierCount ? ` (${enabledCourierCount} courier${enabledCourierCount > 1 ? "s" : ""})` : ""}`}
+          </button>
         </div>
       </Modal>
 
@@ -483,17 +552,17 @@ export default function KycPage() {
           <>
             <button 
               onClick={() => setModal(null)}
-              disabled={actionLoading}
-              className="border border-[#E2D4B8] rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] transition-colors"
+              disabled={pendingAction !== null}
+              className="border border-[#E2D4B8] bg-white rounded-[8px] px-[18px] py-[10px] text-[13px] text-[#6B7556] hover:border-[#D8CBAE] transition-colors"
             >
               Cancel
             </button>
             <button 
               onClick={handleReject}
-              disabled={!rejectReason || actionLoading}
+              disabled={!rejectReason || pendingAction !== null}
               className="bg-[#B4623F] text-[#FFF8EC] rounded-[8px] px-[22px] py-[10px] text-[13px] font-semibold hover:bg-[#9A5132] transition-colors disabled:opacity-50"
             >
-              {actionLoading ? 'Rejecting...' : 'Confirm Reject'}
+              {pendingAction === 'reject' ? 'Rejecting…' : 'Confirm Reject'}
             </button>
           </>
         }

@@ -4,6 +4,15 @@ import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/store/auth";
+import {
+  BrandMark,
+  SIDEBAR_ROW,
+  SIDEBAR_WIDTH,
+  SidebarBrand,
+  SidebarIconSlot,
+  SidebarLogout,
+  SidebarNavIcon,
+} from "@/components/layout/Sidebar";
 
 /* ── Nav Structure ───────────────────────────────────────── */
 const NAV_GROUPS = [
@@ -61,9 +70,9 @@ const NAV_GROUPS = [
     label: "Finance & Pricing",
     items: [
       {
-        href: "/dashboard/admin/rate-cards",
-        label: "Rate Cards",
-        icon: "M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm5-1v16m6-16v16M4 9h16M4 15h16",
+        href: "/dashboard/admin/base-rate",
+        label: "Base Rate",
+        icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
       },
       {
         href: "/dashboard/admin/credit",
@@ -116,36 +125,7 @@ const NAV_GROUPS = [
 
 
 
-/* ── NavIcon ─────────────────────────────────────────────── */
-function NavIcon({
-  d,
-  size = 18,
-  active = false,
-}: {
-  d: string;
-  size?: number;
-  active?: boolean;
-}) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={active ? "2.5" : "1.75"}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      {d
-        .split("M")
-        .filter(Boolean)
-        .map((seg, i) => (
-          <path key={i} d={`M${seg}`} />
-        ))}
-    </svg>
-  );
-}
+/* NavIcon lives in components/layout/Sidebar so all three panels share it. */
 
 /* ── Layout ──────────────────────────────────────────────── */
 export default function AdminLayout({
@@ -173,12 +153,7 @@ export default function AdminLayout({
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FFF8EC]">
         <div className="flex flex-col items-center gap-3">
-          <div
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-[#FFF8EC] font-black text-lg"
-            style={{ background: "#546B41" }}
-          >
-            MA
-          </div>
+          <BrandMark size={52} plate={false} />
           <div className="text-sm text-[#8A9270] font-medium animate-pulse-soft">
             Loading Admin Panel...
           </div>
@@ -188,7 +163,7 @@ export default function AdminLayout({
   }
 
   const navGroups = NAV_GROUPS;
-  const W = collapsed ? "68px" : "226px";
+  const W = collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded;
 
   return (
     <div className="flex min-h-screen bg-[#FFF8EC]">
@@ -200,56 +175,20 @@ export default function AdminLayout({
           background: "linear-gradient(180deg, #5C7347, #4A5F37)",
           transition: "width 0.22s cubic-bezier(0.4,0,0.2,1)",
         }}
-        className="sticky top-0 h-screen max-h-screen flex flex-col text-white overflow-hidden shrink-0 z-30 py-3"
+        className="sticky top-0 z-30 flex h-screen max-h-screen shrink-0 flex-col overflow-hidden text-white"
       >
-        {/* ── Logo & Toggle Header ── */}
-        <div
-          className={`flex items-center px-3.5 pb-3 border-b border-[rgba(255,255,255,0.2)] shrink-0 ${collapsed ? "justify-center" : "justify-between"}`}
-          style={{ minHeight: 54 }}
-        >
-          {!collapsed && (
-            <div className="flex items-center gap-2.5 min-w-0">
-              <img src="/logo-cream.png" alt="MozoPost Logo" className="h-[28.8px] w-auto object-contain drop-shadow-sm" />
-            </div>
-          )}
-          {collapsed && (
-            <button
-              onClick={() => setCollapsed(false)}
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#546B41] font-bold text-sm shrink-0 bg-[#FFF8EC] shadow-sm cursor-pointer"
-            >
-              MP
-            </button>
-          )}
-
-          <button
-            onClick={() => setCollapsed(!collapsed)}
-            className="text-[rgba(255,255,255,0.8)] hover:text-white hover:bg-[rgba(255,255,255,0.15)] w-8 h-8 rounded-md flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="black"
-              stroke="currentColor"
-              strokeWidth="2.5"
-            >
-              {collapsed ? (
-                <path d="M9 18l6-6-6-6" />
-              ) : (
-                <path d="M15 18l-6-6 6-6" />
-              )}
-            </svg>
-          </button>
-        </div>
+        <SidebarBrand
+          collapsed={collapsed}
+          onToggle={() => setCollapsed(!collapsed)}
+          label="Admin"
+        />
 
         {/* ── Nav List (Scrollable Area) ── */}
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1 custom-scrollbar">
-          {navGroups.map((group, idx) => (
-            <>
+        <nav className="custom-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 py-3">
+          {navGroups.map((group) => (
+            <div key={group.label} className="mb-1">
               {collapsed && (
-                <div className="pb-1 border-t border-[rgba(255,255,255,0.15)] mx-1 mt-1" />
+                <div className="mx-1 mt-1 border-t border-[rgba(255,255,255,0.15)] pb-1" />
               )}
               {group.items.map((item) => {
                 const active =
@@ -261,24 +200,22 @@ export default function AdminLayout({
                     key={item.href}
                     href={item.href}
                     title={collapsed ? item.label : undefined}
-                    className={`
-                      flex items-center gap-3 px-[13px] py-[10px] rounded-[7px] transition-all duration-150 group text-[14px]
-                      ${collapsed ? "justify-center" : ""}
-                      ${
-                        active
-                          ? "bg-[rgba(255,255,255,0.22)] text-white font-bold"
-                          : "text-[rgba(255,255,255,0.85)] hover:bg-[rgba(255,255,255,0.14)] hover:text-white font-normal"
-                      }
-                    `}
+                    className={`${SIDEBAR_ROW} group ${collapsed ? "justify-center" : ""} ${
+                      active
+                        ? "bg-[rgba(255,255,255,0.22)] font-bold text-white"
+                        : "font-normal text-[rgba(255,255,255,0.85)] hover:bg-[rgba(255,255,255,0.14)] hover:text-white"
+                    }`}
                   >
-                    <span
-                      className={`shrink-0 w-5 text-center transition-colors ${active ? "text-white" : "text-[rgba(255,255,255,0.75)] group-hover:text-white"}`}
-                    >
-                      <NavIcon d={item.icon} active={active} />
-                    </span>
+                    <SidebarIconSlot>
+                      <span
+                        className={`transition-colors ${active ? "text-white" : "text-[rgba(255,255,255,0.75)] group-hover:text-white"}`}
+                      >
+                        <SidebarNavIcon d={item.icon} />
+                      </span>
+                    </SidebarIconSlot>
                     {!collapsed && (
                       <span
-                        className={`leading-none truncate text-[13.5px] ${active ? "font-bold text-white" : ""}`}
+                        className={`truncate text-[13.5px] leading-none ${active ? "font-bold text-white" : ""}`}
                       >
                         {item.label}
                       </span>
@@ -286,41 +223,11 @@ export default function AdminLayout({
                   </Link>
                 );
               })}
-            </>
-
+            </div>
           ))}
         </nav>
 
-        {/* ── Bottom Section (Always Visible) ── */}
-        <div className="shrink-0 pt-2 border-t border-[rgba(255,255,255,0.2)] px-2.5 space-y-1 bg-transparent">
-
-
-          <button
-            onClick={logout}
-            className={`
-              w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] bg-transparent
-              text-white hover:bg-[rgba(255,255,255,0.18)] active:bg-[rgba(255,255,255,0.25)] transition-all text-xs cursor-pointer font-semibold
-              ${collapsed ? "justify-center" : ""}
-            `}
-            title={collapsed ? "Logout" : undefined}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              className="shrink-0 text-white"
-            >
-              <path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-            {!collapsed && (
-              <span className="font-bold text-white tracking-wide">Logout</span>
-            )}
-          </button>
-        </div>
+        <SidebarLogout collapsed={collapsed} onLogout={logout} />
       </aside>
 
       {/* ── MAIN ────────────────────────────────────────── */}

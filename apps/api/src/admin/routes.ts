@@ -1,8 +1,7 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
-import { isCourierLive } from '../config/env';
-
 // ════════════════════════════════════════════════════════════
 // COURIERS — accessible to authenticated sellers (read-only list)
 // ════════════════════════════════════════════════════════════
@@ -24,28 +23,11 @@ couriersRouter.get(
     } else {
       rows = await query(`SELECT * FROM couriers ORDER BY priority DESC`);
     }
-    const withLiveFlag = rows.map((r: any) => ({ ...r, isLive: isCourierLive(r.code) }));
-    res.json({ couriers: withLiveFlag });
+    res.json({ couriers: rows });
   }),
 );
 
-couriersRouter.get(
-  '/rate-cards',
-  ah(async (req: AuthedRequest, res) => {
-    if (req.user!.role !== 'seller') {
-      return res.status(403).json({ error: 'Only sellers can access this endpoint' });
-    }
-    const rows = await query(
-      `SELECT DISTINCT ON (c.id) rc.*, c.name as courier_name, c.code as courier_code
-       FROM rate_cards rc 
-       JOIN couriers c ON c.id = rc.courier_id
-       WHERE (rc.seller_id = $1 OR rc.seller_id IS NULL) AND rc.is_active = true
-       ORDER BY c.id, rc.seller_id NULLS LAST, rc.base_rate ASC`,
-      [req.user!.sellerId]
-    );
-    res.json({ rateCards: rows });
-  })
-);
+// Seller rate cards moved to GET /api/v1/rates/my-rates (see src/rates/routes.ts)
 
 // ════════════════════════════════════════════════════════════
 // MASTER ADMIN — merchant management, margins, wallet control, COD
@@ -57,7 +39,9 @@ adminRouter.get(
   '/merchants',
   ah(async (req, res) => {
     const rows = await query(
-      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle, s.credit_limit, u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
+      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle, s.credit_limit,
+              s.auto_recover_cod, s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime,
+              u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
               w.balance as wallet_balance,
               (SELECT COUNT(*) FROM orders o WHERE o.seller_id = s.id) as order_count,
               (SELECT COALESCE(SUM(declared_value), 0) FROM orders o WHERE o.seller_id = s.id AND o.status != 'cancelled') as gmv,
@@ -211,34 +195,110 @@ adminRouter.patch(
   }),
 );
 
+const KYC_STATUSES = ['pending', 'submitted', 'verified', 'rejected'] as const;
+const PAYMENT_CYCLES = ['D1', 'D2', 'D3', 'weekly', 'custom'] as const;
+/** Values the credit_billing_cycle enum accepts — a subset of PAYMENT_CYCLES. */
+const CREDIT_BILLING_CYCLES = ['D1', 'D2', 'weekly'] as const;
+
+const kycSchema = z.object({
+  kycStatus: z.enum(KYC_STATUSES),
+  reason: z.string().optional(),
+  // Accepts legacy casing ('Weekly') and normalises it.
+  paymentCycle: z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (!v) return undefined;
+      return PAYMENT_CYCLES.find((c) => c.toLowerCase() === v.toLowerCase());
+    }),
+  creditLimit: z.coerce.number().min(0).optional(),
+  autoRecoverCod: z.boolean().optional(),
+  isPrime: z.boolean().optional(),
+  accountManagerId: z.string().uuid().nullable().optional(),
+  salesManagerId: z.string().uuid().nullable().optional(),
+});
+
 adminRouter.patch(
   '/merchants/:sellerId/kyc',
-  ah(async (req, res) => {
-    const { kycStatus, reason, paymentCycle, creditLimit, autoRecoverCod, accountManagerId, salesManagerId } = req.body; // 'verified' | 'rejected' | 'hold'
-    const seller = await queryOne(`SELECT user_id FROM sellers WHERE id = $1`, [req.params.sellerId]);
-    if (!seller) return res.status(404).json({ error: 'Seller not found' });
-    const newUserStatus = kycStatus === 'verified' ? 'active' : 'pending_kyc';
-    if (kycStatus === 'rejected') {
-      await query(`UPDATE users SET kyc_status = $1, status = $2, kyc_rejection_reason = $3 WHERE id = $4`, [kycStatus, newUserStatus, reason || null, seller.user_id]);
-    } else {
-      await query(`UPDATE users SET kyc_status = $1, status = $2, kyc_rejection_reason = NULL WHERE id = $3`, [kycStatus, newUserStatus, seller.user_id]);
-    }
+  ah(async (req: AuthedRequest, res) => {
+    const dto = kycSchema.parse(req.body);
+    const { sellerId } = req.params;
 
-    // Update seller config
-    if (paymentCycle !== undefined) {
-      await query(
-        `UPDATE sellers SET 
-          payment_cycle = COALESCE($1, payment_cycle),
-          credit_limit = COALESCE($2, credit_limit),
-          auto_recover_cod = COALESCE($3, auto_recover_cod),
-          account_manager_id = $4,
-          sales_manager_id = $5
-         WHERE id = $6`,
-        [paymentCycle, creditLimit, autoRecoverCod, accountManagerId || null, salesManagerId || null, req.params.sellerId]
+    const seller = await queryOne<{ user_id: string }>(
+      `SELECT user_id FROM sellers WHERE id = $1`,
+      [sellerId],
+    );
+    if (!seller) throw new ApiError(404, 'Seller not found');
+
+    // Only a verified seller becomes active; everything else stays gated.
+    const newUserStatus = dto.kycStatus === 'verified' ? 'active' : 'pending_kyc';
+
+    await withTransaction(async (client) => {
+      await client.query(
+        `UPDATE users SET kyc_status = $1, status = $2, kyc_rejection_reason = $3, updated_at = NOW()
+          WHERE id = $4`,
+        [dto.kycStatus, newUserStatus, dto.kycStatus === 'rejected' ? dto.reason || null : null, seller.user_id],
       );
-    }
-    
-    res.json({ message: `KYC ${kycStatus}` });
+
+      // Commercial terms are saved independently of the verdict — a "Hold"
+      // must not lose the credit limit / cycle the exec already entered.
+      await client.query(
+        `UPDATE sellers SET
+           payment_cycle      = COALESCE($1, payment_cycle),
+           credit_limit       = COALESCE($2, credit_limit),
+           auto_recover_cod   = COALESCE($3, auto_recover_cod),
+           is_prime           = COALESCE($4, is_prime),
+           account_manager_id = $5,
+           sales_manager_id   = $6,
+           updated_at         = NOW()
+         WHERE id = $7`,
+        [
+          dto.paymentCycle ?? null,
+          dto.creditLimit ?? null,
+          dto.autoRecoverCod ?? null,
+          dto.isPrime ?? null,
+          dto.accountManagerId ?? null,
+          dto.salesManagerId ?? null,
+          sellerId,
+        ],
+      );
+
+      // The booking engine reads credit from `credit_facilities`, not
+      // `sellers.credit_limit` — keep the two in sync so a limit set during
+      // onboarding actually lets the seller ship on credit.
+      if (dto.creditLimit !== undefined) {
+        // credit_billing_cycle has its own value set — only map when compatible.
+        const billingCycle = CREDIT_BILLING_CYCLES.includes(dto.paymentCycle as never)
+          ? dto.paymentCycle
+          : null;
+
+        await client.query(
+          `INSERT INTO credit_facilities (seller_id, credit_limit, status, billing_cycle, assigned_by)
+           VALUES ($1, $2, $3, COALESCE($4::credit_billing_cycle, 'D2'), $5)
+           ON CONFLICT (seller_id) DO UPDATE
+             SET credit_limit  = EXCLUDED.credit_limit,
+                 status        = EXCLUDED.status,
+                 billing_cycle = COALESCE($4::credit_billing_cycle, credit_facilities.billing_cycle),
+                 updated_at    = NOW()`,
+          [
+            sellerId,
+            dto.creditLimit,
+            dto.creditLimit > 0 ? 'active' : 'removed',
+            billingCycle,
+            req.user!.sub,
+          ],
+        );
+      }
+
+      // A verified seller must have a wallet, otherwise booking fails later.
+      await client.query(
+        `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)
+         ON CONFLICT (seller_id) DO NOTHING`,
+        [sellerId],
+      );
+    });
+
+    res.json({ message: `KYC ${dto.kycStatus}`, paymentCycle: dto.paymentCycle });
   }),
 );
 
@@ -265,81 +325,11 @@ adminRouter.post(
   }),
 );
 
-adminRouter.get(
-  '/margins',
-  ah(async (req, res) => {
-    const rows = await query(
-      `SELECT m.*, c.name as courier_name, c.code as courier_code, s.business_name
-       FROM margin_settings m
-       LEFT JOIN couriers c ON c.id = m.courier_id
-       LEFT JOIN sellers s ON s.id = m.seller_id
-       ORDER BY m.created_at DESC`,
-    );
-    res.json({ margins: rows });
-  }),
-);
-
-adminRouter.post(
-  '/margins',
-  ah(async (req, res) => {
-    const { sellerId, courierId, marginType, marginValue } = req.body;
-    const row = await queryOne(
-      `INSERT INTO margin_settings (seller_id, courier_id, margin_type, margin_value)
-       VALUES ($1,$2,$3,$4) RETURNING *`,
-      [sellerId || null, courierId || null, marginType, marginValue],
-    );
-    res.status(201).json({ margin: row });
-  }),
-);
-
-adminRouter.post(
-  '/rate-cards',
-  ah(async (req, res) => {
-    const { courierIds, sellerId, baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo } = req.body;
-    
-    if (!Array.isArray(courierIds) || courierIds.length === 0) {
-      return res.status(400).json({ error: 'courierIds array is required' });
-    }
-
-    const insertedCards: any[] = [];
-    await withTransaction(async (client) => {
-      for (const cId of courierIds) {
-        const result = await client.query(
-          `INSERT INTO rate_cards (courier_id, min_weight_kg, max_weight_kg, base_rate, additional_rate_per_kg, cod_charge_fixed, cod_charge_pct, is_active, seller_id, zone_to)
-           VALUES ($1, 0, 9999, $2, $3, $4, $5, true, $6, $7) RETURNING *`,
-          [cId, baseRate, additionalRatePerKg, codChargeFixed, codChargePct, sellerId || null, zoneTo || 'ALL']
-        );
-        insertedCards.push(result.rows[0]);
-      }
-    });
-    
-    res.status(201).json({ rateCards: insertedCards });
-  }),
-);
-
-adminRouter.get(
-  '/rate-cards',
-  ah(async (req, res) => {
-    const rows = await query(
-      `SELECT rc.*, c.name as courier_name, c.code as courier_code
-       FROM rate_cards rc JOIN couriers c ON c.id = rc.courier_id
-       ORDER BY c.priority DESC`,
-    );
-    res.json({ rateCards: rows });
-  }),
-);
-
-adminRouter.put(
-  '/rate-cards/:id',
-  ah(async (req, res) => {
-    const { baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo, sellerId } = req.body;
-    await query(
-      `UPDATE rate_cards SET base_rate=$1, additional_rate_per_kg=$2, cod_charge_fixed=$3, cod_charge_pct=$4, zone_to=$5, seller_id=$6 WHERE id=$7`,
-      [baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo || 'ALL', sellerId || null, req.params.id],
-    );
-    res.json({ message: 'Rate card updated' });
-  }),
-);
+// Margins are gone — platform margin is now implicit (global_rates − base_rates).
+// Rate cards moved to:
+//   Super Admin CRUD  → /api/v1/super-admin/rates/:tier   (src/rates/routes.ts)
+//   Master Admin read → /api/v1/admin/base-rates          (src/rates/routes.ts)
+//   Per-seller (KYC)  → /api/v1/admin/seller-rates/:id    (src/rates/seller-rate-setup.ts)
 
 adminRouter.get(
   '/cod-settlements',
@@ -494,29 +484,7 @@ superAdminRouter.patch(
   }),
 );
 
-superAdminRouter.get(
-  '/rate-cards',
-  ah(async (req, res) => {
-    const rows = await query(
-      `SELECT rc.*, c.name as courier_name, c.code as courier_code
-       FROM rate_cards rc JOIN couriers c ON c.id = rc.courier_id
-       ORDER BY c.priority DESC`,
-    );
-    res.json({ rateCards: rows });
-  }),
-);
-
-superAdminRouter.put(
-  '/rate-cards/:id',
-  ah(async (req, res) => {
-    const { baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo } = req.body;
-    await query(
-      `UPDATE rate_cards SET base_rate=$1, additional_rate_per_kg=$2, cod_charge_fixed=$3, cod_charge_pct=$4, zone_to=$5 WHERE id=$6`,
-      [baseRate, additionalRatePerKg, codChargeFixed, codChargePct, zoneTo || 'ALL', req.params.id],
-    );
-    res.json({ message: 'Rate card updated' });
-  }),
-);
+// Rate cards replaced by Base Rate / Global Rate — see /api/v1/super-admin/rates/:tier
 
 superAdminRouter.patch(
   '/couriers/:id/status',
@@ -532,7 +500,7 @@ superAdminRouter.post(
     const { name, code } = req.body;
     if (!name || !code) throw new ApiError(400, 'Name and code are required');
     const row = await queryOne(
-      `INSERT INTO couriers (name, code, is_mock, priority) VALUES ($1, $2, false, 50) RETURNING *`,
+      `INSERT INTO couriers (name, code, priority) VALUES ($1, $2, 50) RETURNING *`,
       [name, code]
     );
     res.status(201).json({ courier: row });
