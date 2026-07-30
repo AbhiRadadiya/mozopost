@@ -6,6 +6,7 @@ export interface JwtPayload {
   email: string;
   role: string;
   sellerId?: string;
+  impersonatedBy?: string;
 }
 
 export function signAccessToken(payload: JwtPayload): string {

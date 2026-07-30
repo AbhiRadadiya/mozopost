@@ -364,28 +364,43 @@ adminRouter.patch(
 adminRouter.get(
   '/analytics/overview',
   ah(async (req, res) => {
+    const { from, to } = req.query;
+    let orderDateFilter = '';
+    const params: any[] = [];
+    
+    if (from && to) {
+      orderDateFilter = 'WHERE created_at >= $1 AND created_at <= $2';
+      params.push(from, to);
+    }
+
     // Basic KPIs
     const stats = await queryOne(
       `SELECT
         (SELECT COUNT(*) FROM sellers) as total_merchants,
-        (SELECT COUNT(*) FROM orders) as total_orders,
-        (SELECT COALESCE(SUM(total_freight),0)::float FROM orders) as total_revenue,
-        (SELECT COALESCE(SUM(margin_applied),0)::float FROM orders) as total_margin,
-        (SELECT COUNT(*) FROM orders WHERE status = 'delivered') as total_delivered,
-        (SELECT COUNT(*) FROM orders WHERE status::text LIKE 'rto%') as total_rto`
+        (SELECT COUNT(*) FROM orders ${orderDateFilter}) as total_orders,
+        (SELECT COALESCE(SUM(total_freight),0)::float FROM orders ${orderDateFilter}) as total_revenue,
+        (SELECT COALESCE(SUM(margin_applied),0)::float FROM orders ${orderDateFilter}) as total_margin,
+        (SELECT COUNT(*) FROM orders ${orderDateFilter ? orderDateFilter + " AND " : "WHERE "} status = 'delivered') as total_delivered,
+        (SELECT COUNT(*) FROM orders ${orderDateFilter ? orderDateFilter + " AND " : "WHERE "} status::text LIKE 'rto%') as total_rto`,
+      params
     );
 
     // Top Sellers
+    let topSellerFilter = orderDateFilter ? orderDateFilter.replace(/created_at/g, 'o.created_at') : '';
+    let rtoFilter = orderDateFilter ? orderDateFilter.replace(/created_at/g, 'rto_o.created_at') + " AND " : "WHERE ";
+    
     const topSellers = await query(
       `SELECT s.id, s.business_name, 
         COUNT(o.id) as order_count, 
         COALESCE(SUM(o.total_freight), 0)::float as gmv,
-        (SELECT COUNT(*) FROM orders rto_o WHERE rto_o.seller_id = s.id AND rto_o.status::text LIKE 'rto%') as rto_count
+        (SELECT COUNT(*) FROM orders rto_o ${rtoFilter} rto_o.seller_id = s.id AND rto_o.status::text LIKE 'rto%') as rto_count
        FROM sellers s
        LEFT JOIN orders o ON o.seller_id = s.id
+       ${topSellerFilter}
        GROUP BY s.id
        ORDER BY gmv DESC
-       LIMIT 5`
+       LIMIT 5`,
+       params
     );
 
     // Attention Needs
@@ -398,8 +413,10 @@ adminRouter.get(
       `SELECT c.name as courier_name, COUNT(o.id) as order_count
        FROM orders o
        JOIN couriers c ON c.id = o.courier_id
+       ${topSellerFilter}
        GROUP BY c.id, c.name
-       ORDER BY order_count DESC`
+       ORDER BY order_count DESC`,
+       params
     );
 
     res.json({
@@ -413,6 +430,42 @@ adminRouter.get(
       courierSplit
     });
   }),
+);
+
+adminRouter.get(
+  '/rtos',
+  ah(async (req, res) => {
+    const { from, to } = req.query;
+    let orderDateFilter = '';
+    const params: any[] = [];
+    
+    if (from && to) {
+      orderDateFilter = 'AND o.created_at >= $1 AND o.created_at <= $2';
+      params.push(from, to);
+    }
+
+    const rtos = await query(
+      `SELECT
+         o.mozopost_order_id as id,
+         s.business_name as merchant,
+         COALESCE(c.name, 'Unassigned') as courier,
+         COALESCE(w.city, 'Hub') || ' → ' || o.consignee_city as route,
+         o.cod_amount as cod,
+         (o.base_freight * 0.8) as charge,
+         o.status,
+         TO_CHAR(o.created_at, 'DD Mon') as date
+       FROM orders o
+       JOIN sellers s ON s.id = o.seller_id
+       LEFT JOIN couriers c ON c.id = o.courier_id
+       LEFT JOIN warehouses w ON w.id = o.warehouse_id
+       WHERE o.status::text LIKE 'rto%' ${orderDateFilter}
+       ORDER BY o.created_at DESC
+       LIMIT 100`,
+       params
+    );
+    
+    res.json({ rtos });
+  })
 );
 
 // ════════════════════════════════════════════════════════════
@@ -496,15 +549,54 @@ superAdminRouter.delete(
 
 adminRouter.get(
   '/impersonation-logs',
+  requireRole('master_admin', 'super_admin'),
   ah(async (req, res) => {
     const rows = await query(`
-      SELECT l.*, s.business_name 
-      FROM admin_impersonation_logs l
-      LEFT JOIN sellers s ON s.id = l.seller_id
-      ORDER BY l.created_at DESC
-      LIMIT 100
+      SELECT 
+        e.id, e.admin_user_id, e.seller_id, e.method, e.endpoint, e.module, e.details, e.created_at,
+        u.email as admin_email, u.first_name as admin_first_name, u.last_name as admin_last_name,
+        s.business_name as seller_name
+      FROM admin_impersonation_events e
+      JOIN users u ON u.id = e.admin_user_id
+      JOIN sellers s ON s.id = e.seller_id
+      ORDER BY e.created_at DESC
+      LIMIT 1000
     `);
-    res.json({ logs: rows });
+    
+    // Group by admin -> seller -> events
+    const grouped: any = {};
+    for (const row of rows) {
+      const adminKey = row.admin_email;
+      if (!grouped[adminKey]) {
+        grouped[adminKey] = {
+          admin: { email: row.admin_email, name: `${row.admin_first_name || ''} ${row.admin_last_name || ''}`.trim() },
+          sellers: {}
+        };
+      }
+      
+      const sellerKey = row.seller_id;
+      if (!grouped[adminKey].sellers[sellerKey]) {
+        grouped[adminKey].sellers[sellerKey] = {
+          sellerId: row.seller_id,
+          businessName: row.seller_name,
+          events: []
+        };
+      }
+      
+      grouped[adminKey].sellers[sellerKey].events.push({
+        id: row.id,
+        method: row.method,
+        endpoint: row.endpoint,
+        module: row.module,
+        details: row.details,
+        timestamp: row.created_at
+      });
+    }
+
+    res.json({ logs: Object.values(grouped).map((g: any) => ({
+      ...g.admin,
+      sellers: Object.values(g.sellers)
+    }))});
   })
 );
 

@@ -213,12 +213,6 @@ export default function SellersPage() {
 
         {/* ── Filters & Search ── */}
         <div className="flex items-end gap-[12px] mt-[18px] relative z-10">
-          <div>
-            <div className="text-[11px] text-[#8A9270] mb-[6px]">Sort by</div>
-            <button className="bg-white border border-[#E2D4B8] rounded-[8px] px-[14px] py-[9px] text-[13px] min-w-[150px] flex items-center justify-between text-[#2F3A22] shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-[#D8CBAE]">
-              GMV (high→low) <span className="text-[#8A9270] ml-[10px]">▾</span>
-            </button>
-          </div>
           <div className="ml-auto flex items-center gap-[8px] bg-white border border-[#E2D4B8] rounded-[8px] px-[14px] py-[9px] text-[13px] min-w-[230px] text-[#A59A7E] shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <span className="text-[15px]">⌕</span>
             <input

@@ -30,6 +30,7 @@ function AuthContent() {
   });
 
   const [error, setError] = useState("");
+  const [timeoutMsg, setTimeoutMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -37,6 +38,10 @@ function AuthContent() {
     const m = searchParams.get("mode");
     if (m === "signup" || m === "login") {
       setMode(m);
+    }
+    
+    if (searchParams.get("timeout") === "impersonation") {
+      setTimeoutMsg("Your seller login session has timed out. Please log in again.");
     }
   }, [searchParams]);
 
@@ -204,6 +209,12 @@ function AuthContent() {
               <div className="flex items-center gap-[14px] mb-[22px] text-[#b3a994] text-[12px] font-semibold tracking-[0.05em]">
                 <span className="flex-1 h-[1px] bg-black/10"></span>OR<span className="flex-1 h-[1px] bg-black/10"></span>
               </div>
+
+              {timeoutMsg && (
+                <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-100 text-sm text-red-600 flex items-center gap-2">
+                  ⏳ {timeoutMsg}
+                </div>
+              )}
 
               {error && (
                 <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-100 text-sm text-red-600 flex items-center gap-2">
