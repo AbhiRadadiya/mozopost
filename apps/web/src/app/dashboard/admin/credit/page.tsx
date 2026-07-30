@@ -34,7 +34,7 @@ interface Merchant {
 
 const STATUS_STYLE: Record<string, string> = {
   active: "bg-[#D1FAE5] text-[#065F46]",
-  frozen: "bg-[#DBEAFE] text-[#1E40AF]",
+  frozen: "bg-[#EDF0E4] text-[#546B41]",
   suspended: "bg-[#FEE2E2] text-[#991B1B]",
   removed: "bg-[#F1F5F9] text-[#475569]",
 };
@@ -216,7 +216,7 @@ export default function AdminCreditPage() {
             <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-2">
               On Credit
             </div>
-            <div className="text-2xl font-bold text-[#4F46E5] font-mono">
+            <div className="text-2xl font-bold text-[#546B41] font-mono">
               {stats.total_merchants_with_credit}
             </div>
           </div>
@@ -240,7 +240,7 @@ export default function AdminCreditPage() {
             <div className="text-[10px] font-bold text-[#94A3B8] uppercase tracking-widest mb-2">
               Frozen
             </div>
-            <div className="text-2xl font-bold text-[#1E40AF] font-mono">
+            <div className="text-2xl font-bold text-[#546B41] font-mono">
               {stats.frozen_count}
             </div>
           </div>
@@ -258,7 +258,7 @@ export default function AdminCreditPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Assign Credit */}
         <div className="bg-white rounded-2xl border border-[#E5E8EF] shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#E5E8EF] bg-gradient-to-r from-[#EEF2FF] to-[#F8F9FB]">
+          <div className="px-6 py-4 border-b border-[#E5E8EF] bg-gradient-to-r from-[#EDF0E4] to-[#F8F9FB]">
             <h2 className="text-sm font-bold text-[#0F172A]">
               💳 Assign / Update Credit Facility
             </h2>
@@ -274,7 +274,7 @@ export default function AdminCreditPage() {
                 onChange={(e) =>
                   setAssignForm((p) => ({ ...p, sellerId: e.target.value }))
                 }
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
               >
                 <option value="">Select merchant...</option>
                 {merchants.map((m) => (
@@ -299,7 +299,7 @@ export default function AdminCreditPage() {
                       creditLimit: e.target.value,
                     }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 />
               </div>
               <div>
@@ -314,7 +314,7 @@ export default function AdminCreditPage() {
                       billingCycle: e.target.value,
                     }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 >
                   <option value="daily">Daily</option>
                   <option value="D1">D+1</option>
@@ -342,7 +342,7 @@ export default function AdminCreditPage() {
                     autoBlockAtLimit: !p.autoBlockAtLimit,
                   }))
                 }
-                className={`w-10 h-6 rounded-full relative transition-colors border-2 ${assignForm.autoBlockAtLimit ? "bg-[#4F46E5] border-[#4F46E5]" : "bg-[#E5E8EF] border-[#E5E8EF]"}`}
+                className={`w-10 h-6 rounded-full relative transition-colors border-2 ${assignForm.autoBlockAtLimit ? "bg-[#546B41] border-[#546B41]" : "bg-[#E5E8EF] border-[#E5E8EF]"}`}
               >
                 <span
                   className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all shadow ${assignForm.autoBlockAtLimit ? "left-4" : "left-0.5"}`}
@@ -352,7 +352,7 @@ export default function AdminCreditPage() {
             <button
               type="submit"
               disabled={assigning}
-              className="w-full py-2.5 bg-[#4F46E5] text-white text-sm font-semibold rounded-xl hover:bg-[#4338CA] transition-colors disabled:opacity-50"
+              className="w-full py-2.5 bg-[#546B41] text-white text-sm font-semibold rounded-xl hover:bg-[#435534] transition-colors disabled:opacity-50"
             >
               {assigning ? "Saving..." : "💳 Assign / Update Credit"}
             </button>
@@ -367,12 +367,12 @@ export default function AdminCreditPage() {
             </h2>
           </div>
           <form onSubmit={handleRecover} className="p-6 space-y-4">
-            <div className="p-4 rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] text-xs text-[#4338CA]">
+            <div className="p-4 rounded-xl bg-[#EDF0E4] border border-[#E2D4B8] text-xs text-[#435534]">
               <div className="font-bold mb-1">How it works:</div>
               When a COD settlement arrives, the system first recovers the
               outstanding credit balance, then releases the remainder to the
               merchant's wallet.
-              <div className="font-mono mt-2 bg-[#E0E7FF] px-2 py-1 rounded text-[11px]">
+              <div className="font-mono mt-2 bg-[#CBD7B5] px-2 py-1 rounded text-[11px]">
                 Outstanding: ₹500 · COD: ₹2,000 → Recover ₹500 · Release ₹1,500
               </div>
             </div>
@@ -384,7 +384,7 @@ export default function AdminCreditPage() {
                 required
                 value={recoverFacilityId}
                 onChange={(e) => setRecoverFacilityId(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
               >
                 <option value="">Select merchant...</option>
                 {facilities
@@ -407,7 +407,7 @@ export default function AdminCreditPage() {
                 value={codAmount}
                 onChange={(e) => setCodAmount(e.target.value)}
                 placeholder="Total COD received"
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10 placeholder:text-[#94A3B8]"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20 placeholder:text-[#94A3B8]"
               />
             </div>
             <button
@@ -544,7 +544,7 @@ export default function AdminCreditPage() {
                             {f.status === "active" && (
                               <button
                                 onClick={() => changeStatus(f.id, "freeze")}
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-[#DBEAFE] text-[#1E40AF] rounded-lg hover:bg-[#BFDBFE] transition-colors"
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-[#EDF0E4] text-[#546B41] rounded-lg hover:bg-[#BFDBFE] transition-colors"
                               >
                                 Freeze
                               </button>

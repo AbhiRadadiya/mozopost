@@ -158,7 +158,8 @@ settingsRouter.post('/verify-gst', ah(async (req: AuthedRequest, res) => {
 
   } catch (error: any) {
     if (error instanceof ApiError) throw error;
-    const msg = error.response?.data?.message || 'Failed to verify GST with external provider';
+    console.error('[GST Verification Error]', error.response?.data || error.message);
+    const msg = error.response?.data?.message || error.message || 'Failed to verify GST with external provider';
     throw new ApiError(400, msg);
   }
 }));

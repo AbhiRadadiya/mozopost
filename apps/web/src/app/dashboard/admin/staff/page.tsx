@@ -5,7 +5,7 @@ import { api, apiErrorMessage } from "@/lib/api";
 
 const ROLE_STYLE: Record<string, string> = {
   super_admin: "bg-[#FEE2E2] text-[#991B1B]",
-  master_admin: "bg-[#EEF2FF] text-[#4F46E5]",
+  master_admin: "bg-[#EDF0E4] text-[#546B41]",
   staff: "bg-[#F1F5F9] text-[#475569]",
 };
 
@@ -103,7 +103,7 @@ export default function StaffPage() {
         </div>
         <button
           onClick={() => setShowForm((s) => !s)}
-          className="px-5 py-2.5 bg-[#4F46E5] text-white text-sm font-semibold rounded-xl hover:bg-[#4338CA] transition-colors shadow-sm"
+          className="px-5 py-2.5 bg-[#546B41] text-white text-sm font-semibold rounded-xl hover:bg-[#435534] transition-colors shadow-sm"
         >
           + Add Staff Member
         </button>
@@ -140,7 +140,7 @@ export default function StaffPage() {
                   onChange={(e) =>
                     setForm((p) => ({ ...p, firstName: e.target.value }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 />
               </div>
               <div>
@@ -152,7 +152,7 @@ export default function StaffPage() {
                   onChange={(e) =>
                     setForm((p) => ({ ...p, lastName: e.target.value }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 />
               </div>
             </div>
@@ -167,7 +167,7 @@ export default function StaffPage() {
                 onChange={(e) =>
                   setForm((p) => ({ ...p, email: e.target.value }))
                 }
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -180,7 +180,7 @@ export default function StaffPage() {
                   onChange={(e) =>
                     setForm((p) => ({ ...p, phone: e.target.value }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 />
               </div>
               <div>
@@ -192,7 +192,7 @@ export default function StaffPage() {
                   onChange={(e) =>
                     setForm((p) => ({ ...p, role: e.target.value }))
                   }
-                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                  className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
                 >
                   {roles.length === 0 ? (
                     <option value="">No roles available — create one first</option>
@@ -216,14 +216,14 @@ export default function StaffPage() {
                 onChange={(e) =>
                   setForm((p) => ({ ...p, password: e.target.value }))
                 }
-                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10"
+                className="w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20"
               />
             </div>
             <div className="flex gap-3 pt-2 border-t border-[#F1F5F9]">
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-6 py-2.5 bg-[#4F46E5] text-white text-sm font-semibold rounded-xl hover:bg-[#4338CA] transition-colors disabled:opacity-50"
+                className="px-6 py-2.5 bg-[#546B41] text-white text-sm font-semibold rounded-xl hover:bg-[#435534] transition-colors disabled:opacity-50"
               >
                 {submitting ? "Adding..." : "+ Add Staff Member"}
               </button>
@@ -283,7 +283,7 @@ export default function StaffPage() {
                 <tr key={s.id} className="hover:bg-[#F8F9FB] transition-colors">
                   <td className="px-5 py-3.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#4F46E5] to-[#7C3AED] flex items-center justify-center text-white text-xs font-bold shrink-0">
+                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#546B41] to-[#546B41] flex items-center justify-center text-white text-xs font-bold shrink-0">
                         {(s.first_name || s.email || "S")[0].toUpperCase()}
                       </div>
                       <div>
@@ -316,7 +316,7 @@ export default function StaffPage() {
                   <td className="px-5 py-3.5">
                     <button
                       onClick={() => toggleStatus(s.id, s.status)}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${s.status === "active" ? "bg-[#FEE2E2] text-[#991B1B] hover:bg-[#FECACA]" : "bg-[#EEF2FF] text-[#4F46E5] hover:bg-[#E0E7FF]"}`}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${s.status === "active" ? "bg-[#FEE2E2] text-[#991B1B] hover:bg-[#FECACA]" : "bg-[#EDF0E4] text-[#546B41] hover:bg-[#CBD7B5]"}`}
                     >
                       {s.status === "active" ? "Deactivate" : "Activate"}
                     </button>

@@ -8,7 +8,7 @@ const LOG_STATUS_STYLE: Record<string, string> = {
   failed: "bg-[#FEE2E2] text-[#991B1B]",
   queued: "bg-[#FEF9C3] text-[#854D0E]",
   bounced: "bg-[#FEE2E2] text-[#991B1B]",
-  opened: "bg-[#DBEAFE] text-[#1E40AF]",
+  opened: "bg-[#EDF0E4] text-[#546B41]",
 };
 
 const TABS = ["configs", "templates", "rules", "logs"] as const;
@@ -133,7 +133,7 @@ export default function SmtpPage() {
   }
 
   const inp =
-    "w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10 placeholder:text-[#94A3B8]";
+    "w-full px-3 py-2.5 text-sm border border-[#E5E8EF] rounded-xl bg-white text-[#0F172A] outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20 placeholder:text-[#94A3B8]";
 
   return (
     <div className="animate-fade-up  mx-auto space-y-6">
@@ -158,7 +158,7 @@ export default function SmtpPage() {
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-5 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${tab === t ? "border-[#4F46E5] text-[#4F46E5]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"}`}
+            className={`px-5 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${tab === t ? "border-[#546B41] text-[#546B41]" : "border-transparent text-[#64748B] hover:text-[#0F172A]"}`}
           >
             {TAB_LABELS[t]}
           </button>
@@ -171,20 +171,20 @@ export default function SmtpPage() {
           <div className="flex justify-end">
             <button
               onClick={() => setShowForm((s) => !s)}
-              className="px-5 py-2.5 bg-[#4F46E5] text-white text-sm font-semibold rounded-xl hover:bg-[#4338CA] transition-colors shadow-sm"
+              className="px-5 py-2.5 bg-[#546B41] text-white text-sm font-semibold rounded-xl hover:bg-[#435534] transition-colors shadow-sm"
             >
               + Add SMTP Config
             </button>
           </div>
 
           {/* Test Email Input */}
-          <div className="bg-[#EEF2FF] border border-[#C7D2FE] rounded-xl p-4 flex items-center gap-3">
+          <div className="bg-[#EDF0E4] border border-[#E2D4B8] rounded-xl p-4 flex items-center gap-3">
             <svg
               width="16"
               height="16"
               viewBox="0 0 24 24"
               fill="none"
-              stroke="#4F46E5"
+              stroke="#546B41"
               strokeWidth="2.5"
             >
               <path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -194,9 +194,9 @@ export default function SmtpPage() {
               value={testEmail}
               onChange={(e) => setTestEmail(e.target.value)}
               placeholder="Test recipient email (e.g. admin@company.com)"
-              className="flex-1 px-3 py-2 text-sm border border-[#C7D2FE] rounded-lg bg-white outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/10 placeholder:text-[#94A3B8]"
+              className="flex-1 px-3 py-2 text-sm border border-[#E2D4B8] rounded-lg bg-white outline-none focus:border-[#546B41] focus:ring-2 focus:ring-[#546B41]/20 placeholder:text-[#94A3B8]"
             />
-            <span className="text-xs font-semibold text-[#4F46E5] whitespace-nowrap">
+            <span className="text-xs font-semibold text-[#546B41] whitespace-nowrap">
               Test recipient
             </span>
           </div>
@@ -321,7 +321,7 @@ export default function SmtpPage() {
                     onChange={(e) =>
                       setForm((p) => ({ ...p, isDefault: e.target.checked }))
                     }
-                    className="w-4 h-4 accent-[#4F46E5]"
+                    className="w-4 h-4 accent-[#546B41]"
                   />
                   <label
                     htmlFor="isDefault"
@@ -334,7 +334,7 @@ export default function SmtpPage() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="px-6 py-2.5 bg-[#4F46E5] text-white text-sm font-semibold rounded-xl hover:bg-[#4338CA] transition-colors disabled:opacity-50"
+                    className="px-6 py-2.5 bg-[#546B41] text-white text-sm font-semibold rounded-xl hover:bg-[#435534] transition-colors disabled:opacity-50"
                   >
                     {saving ? "Saving..." : "Save SMTP Config"}
                   </button>
@@ -405,7 +405,7 @@ export default function SmtpPage() {
                       <button
                         disabled={testId === c.id}
                         onClick={() => testSmtp(c.id)}
-                        className="px-4 py-2 text-sm font-semibold bg-[#EEF2FF] text-[#4F46E5] rounded-xl hover:bg-[#E0E7FF] transition-colors disabled:opacity-50"
+                        className="px-4 py-2 text-sm font-semibold bg-[#EDF0E4] text-[#546B41] rounded-xl hover:bg-[#CBD7B5] transition-colors disabled:opacity-50"
                       >
                         {testId === c.id ? "⏳ Sending..." : "🧪 Send Test"}
                       </button>
@@ -440,7 +440,7 @@ export default function SmtpPage() {
               >
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-3">
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#DBEAFE] text-[#1E40AF]">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EDF0E4] text-[#546B41]">
                       {t.event.replace(/_/g, " ")}
                     </span>
                     <span className="font-semibold text-sm text-[#0F172A]">
@@ -500,7 +500,7 @@ export default function SmtpPage() {
                   </div>
                   <button
                     onClick={() => toggleRule(r.id, !r.is_active)}
-                    className={`w-11 h-6 rounded-full relative transition-colors ${r.is_active ? "bg-[#4F46E5]" : "bg-[#E5E8EF]"}`}
+                    className={`w-11 h-6 rounded-full relative transition-colors ${r.is_active ? "bg-[#546B41]" : "bg-[#E5E8EF]"}`}
                   >
                     <span
                       className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all ${r.is_active ? "left-6" : "left-1"}`}
@@ -562,7 +562,7 @@ export default function SmtpPage() {
                           {new Date(l.created_at).toLocaleDateString("en-IN")}
                         </td>
                         <td className="px-5 py-3">
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4F46E5]">
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#EDF0E4] text-[#546B41]">
                             {(l.event || "—").replace(/_/g, " ")}
                           </span>
                         </td>

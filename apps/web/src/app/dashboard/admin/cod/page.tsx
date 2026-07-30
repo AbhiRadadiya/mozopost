@@ -156,7 +156,7 @@ export default function CodSettlementsPage() {
   const C = { ink: "#2F3A22", accent: "#546B41", warn: "#CA8A04", danger: "#DC2626", border: "#E2D4B8" };
 
   return (
-    <div className="animate-fade-up mx-auto pb-10 space-y-6 max-w-[1200px]">
+    <div className="animate-fade-up mx-auto pb-10 space-y-6">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

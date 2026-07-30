@@ -150,6 +150,7 @@ export default function DashboardLayout({
     const impersonateToken = searchParams.get("impersonate");
     if (impersonateToken) {
       localStorage.setItem("mozopost_access_token", impersonateToken);
+      localStorage.setItem("mozopost_impersonating", "true");
       window.history.replaceState({}, document.title, window.location.pathname);
     }
     fetchMe();

@@ -52,7 +52,13 @@ api.interceptors.response.use(
       } catch (refreshError) {
         localStorage.removeItem('mozopost_access_token');
         localStorage.removeItem('mozopost_refresh_token');
-        if (typeof window !== 'undefined') window.location.href = '/login';
+        const wasImpersonating = localStorage.getItem('mozopost_impersonating');
+        if (wasImpersonating) {
+          localStorage.removeItem('mozopost_impersonating');
+          if (typeof window !== 'undefined') window.location.href = '/login?timeout=impersonation';
+        } else {
+          if (typeof window !== 'undefined') window.location.href = '/login';
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;

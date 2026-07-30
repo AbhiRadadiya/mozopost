@@ -32,19 +32,132 @@ interface Overview {
   }[];
 }
 
+/** Compute from/to ISO strings from a preset key */
+function getDateRange(preset: string): { from: string; to: string } | null {
+  const now = new Date();
+  if (preset === 'all') return null;
+  if (preset === 'this_month') {
+    const from = new Date(now.getFullYear(), now.getMonth(), 1);
+    const to = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+    return { from: from.toISOString(), to: to.toISOString() };
+  }
+  if (preset === 'last_30') {
+    const from = new Date(now);
+    from.setDate(from.getDate() - 30);
+    return { from: from.toISOString(), to: now.toISOString() };
+  }
+  if (preset === 'last_7') {
+    const from = new Date(now);
+    from.setDate(from.getDate() - 7);
+    return { from: from.toISOString(), to: now.toISOString() };
+  }
+  if (preset === 'last_90') {
+    const from = new Date(now);
+    from.setDate(from.getDate() - 90);
+    return { from: from.toISOString(), to: now.toISOString() };
+  }
+  return null;
+}
+
 export default function AdminDashboard() {
   const router = useRouter();
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
+  // Filters
+  const [preset, setPreset] = useState('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo]     = useState('');
+
+  const buildParams = () => {
+    const params: Record<string, string> = {};
+    if (preset === 'custom') {
+      if (customFrom) params.from = new Date(customFrom).toISOString();
+      if (customTo)   params.to   = new Date(customTo + 'T23:59:59').toISOString();
+    } else {
+      const range = getDateRange(preset);
+      if (range) { params.from = range.from; params.to = range.to; }
+    }
+    return params;
+  };
+
   useEffect(() => {
+    const params = buildParams();
+    setLoading(true);
     api
-      .get("/admin/analytics/overview")
+      .get("/admin/analytics/overview", { params })
       .then((r) => setData(r.data))
       .catch((err) => setError(apiErrorMessage(err)))
       .finally(() => setLoading(false));
-  }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset, customFrom, customTo]);
+
+  const exportToCSV = () => {
+    if (!data) return;
+
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const rows: (string | number)[][] = [];
+
+    // Header
+    rows.push(["Platform Overview Export"]);
+    rows.push([`Generated: ${new Date().toLocaleString()}`]);
+    rows.push([]);
+
+    // KPIs
+    rows.push(["=== PLATFORM KPIs ==="]);
+    rows.push(["Metric", "Value"]);
+    rows.push(["Total Sellers", data.kpis.total_merchants || 0]);
+    rows.push(["Total Orders", data.kpis.total_orders || 0]);
+    rows.push(["Total Revenue", `₹${data.kpis.total_revenue || 0}`]);
+    rows.push(["Total Margin", `₹${data.kpis.total_margin || 0}`]);
+    rows.push(["Total Delivered", data.kpis.total_delivered || 0]);
+    rows.push(["Total RTO", data.kpis.total_rto || 0]);
+    rows.push([]);
+
+    // Top Sellers
+    rows.push(["=== TOP SELLERS ==="]);
+    rows.push(["Business Name", "Order Count", "GMV", "RTO Count"]);
+    (data.topSellers || []).forEach((seller) => {
+      rows.push([
+        seller.business_name || "Unknown",
+        seller.order_count || 0,
+        `₹${seller.gmv || 0}`,
+        seller.rto_count || 0,
+      ]);
+    });
+    rows.push([]);
+
+    // Courier Split
+    rows.push(["=== COURIER SPLIT ==="]);
+    rows.push(["Courier Name", "Order Count"]);
+    (data.courierSplit || []).forEach((courier) => {
+      rows.push([courier.courier_name, courier.order_count || 0]);
+    });
+
+    const csvContent = rows
+      .map((e) =>
+        e
+          .map((v) =>
+            typeof v === "string" ? `"${v.replace(/"/g, '""')}"` : v
+          )
+          .join(",")
+      )
+      .join("\n");
+
+    const blob = new Blob(["\uFEFF" + csvContent], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `platform_overview_${ts}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
 
   if (loading) {
     return (
@@ -86,11 +199,45 @@ export default function AdminDashboard() {
             Health of the entire MozoPost network at a glance.
           </p>
         </div>
-        <div className="flex gap-2.5 items-center">
-          <div className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-[13px] font-mono-nb shadow-sm">
-            Jun 01 — Jun 30
-          </div>
-          <button className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-[13px] font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm flex items-center gap-2">
+        <div className="flex gap-2.5 items-center flex-wrap">
+          {/* Date Preset */}
+          <select
+            value={preset}
+            onChange={(e) => setPreset(e.target.value)}
+            className="px-3.5 py-2 text-[13px] font-bold border border-[#E2D4B8] rounded-lg bg-white outline-none focus:border-[#546B41] text-[#2F3A22] shadow-sm cursor-pointer"
+          >
+            <option value="all">All Time</option>
+            <option value="this_month">This Month</option>
+            <option value="last_7">Last 7 Days</option>
+            <option value="last_30">Last 30 Days</option>
+            <option value="last_90">Last 90 Days</option>
+            <option value="custom">Custom Range</option>
+          </select>
+
+          {/* Custom date pickers */}
+          {preset === 'custom' && (
+            <>
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="px-3 py-2 text-[13px] font-bold border border-[#E2D4B8] rounded-lg bg-white outline-none focus:border-[#546B41] text-[#2F3A22] shadow-sm"
+              />
+              <span className="text-[#8A9270] font-bold text-xs">to</span>
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="px-3 py-2 text-[13px] font-bold border border-[#E2D4B8] rounded-lg bg-white outline-none focus:border-[#546B41] text-[#2F3A22] shadow-sm"
+              />
+            </>
+          )}
+          
+          <button
+            onClick={exportToCSV}
+            disabled={!data || loading}
+            className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-[13px] font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             Export
           </button>
