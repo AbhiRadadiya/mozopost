@@ -7,6 +7,7 @@ import { Snackbar, Alert } from "@mui/material";
 import NewReturnDrawer from "./NewReturnDrawer";
 import CourierPickupModal from "./CourierPickupModal";
 import CancelReturnModal from "./CancelReturnModal";
+import { Modal } from "@/components/ui/Modal";
 
 interface ReturnRequest {
   id: string;
@@ -53,11 +54,137 @@ const STATUS_BADGE: Record<string, string> = {
   cancelled: "bg-[#FEE2E2] text-[#991B1B]",
 };
 
+/* ── Bulk Ship Return Modal ── */
+function BulkShipReturnModal({
+  open, returnIds, onClose, onSuccess
+}: {
+  open: boolean; returnIds: string[]; onClose: () => void; onSuccess: () => void;
+}) {
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [couriers, setCouriers] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (open && returnIds.length > 0) {
+      setLoading(true);
+      setError("");
+      api.post("/returns/bulk-courier-options", { returnIds })
+        .then((res) => setCouriers(res.data.couriers))
+        .catch(() => setError("Failed to fetch courier options"))
+        .finally(() => setLoading(false));
+    }
+  }, [open, returnIds]);
+
+  async function handleShip(courierId: string) {
+    setError(""); setSubmitting(true);
+    try {
+      const { data } = await api.post("/returns/bulk-book", { returnIds, courierId });
+      
+      const successful = data.results.filter((r: any) => r.success).length;
+      const failed = data.results.length - successful;
+      
+      if (failed > 0) {
+        const failedMessages = data.results
+          .filter((r: any) => !r.success)
+          .map((r: any) => r.message)
+          .join(" | ");
+        setError(`${successful} shipped, ${failed} failed: ${failedMessages}`);
+      } else {
+        setSuccess(`Successfully scheduled pickup for ${successful} return(s)!`);
+        setTimeout(() => { onSuccess(); onClose(); setSuccess(""); }, 1800);
+      }
+    } catch (err) { setError(apiErrorMessage(err)); }
+    finally { setSubmitting(false); }
+  }
+
+  if (!open) return null;
+
+  return (
+    <Modal
+      title="Confirm Bulk Return Shipment"
+      isOpen={open}
+      onClose={onClose}
+      width="450px"
+      customHeader={
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#EADFC8]">
+          <div>
+            <h2 className="text-base font-bold text-[#2F3A22]">Confirm Return Shipment</h2>
+            <p className="text-xs text-[#8A9270] mt-0.5">
+              {returnIds.length} return{returnIds.length > 1 ? "s" : ""} selected
+            </p>
+          </div>
+          <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8A9270] hover:bg-[#FFF8EC] hover:text-[#546B41] transition-colors">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+      }
+      bodyClassName="p-0"
+    >
+      <div className="p-6">
+        {error && (
+          <div className="flex items-start gap-3 p-4 mb-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B]">
+            <svg className="shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+            {error}
+          </div>
+        )}
+        {success ? (
+          <div className="flex items-center gap-3 p-4 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-sm font-medium text-[#065F46]">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
+            {success}
+          </div>
+        ) : loading ? (
+          <div className="py-12 flex flex-col items-center justify-center gap-3 text-[#8A9270]">
+            <svg className="animate-spin w-6 h-6 text-[#546B41]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" strokeOpacity="0.2" /><path d="M12 2a10 10 0 0110 10" /></svg>
+            <p className="text-sm font-medium">Fetching bulk rates...</p>
+          </div>
+        ) : couriers.length === 0 ? (
+          <div className="py-8 text-center px-4 bg-[#FFF8EC] rounded-xl border border-[#EADFC8]">
+            <p className="text-sm font-semibold text-[#6B7556] mb-1">No serviceable couriers found</p>
+            <p className="text-xs text-[#8A9270]">There are no active couriers that can service all the selected return routes.</p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {couriers.map((c) => (
+              <div key={c.courierId} className="p-5 flex items-center justify-between border border-[#EADFC8] rounded-[16px] hover:border-[#CBD7B5] hover:bg-[#F9FAFC] transition-colors">
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-full border border-[#EADFC8] bg-white flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5 text-[#8A9270]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" /></svg>
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-[#2F3A22] leading-tight">{c.courierName}</p>
+                    <p className="text-[13px] text-[#8A9270] mt-0.5">{c.courierCode.toLowerCase()}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-6">
+                  <div className="text-right">
+                    <p className="text-sm font-bold text-[#2F3A22] leading-tight">₹{c.totalRateWithGst}</p>
+                    <p className="text-[10px] text-[#8A9270] uppercase tracking-wide mt-0.5 font-medium">total incl. GST</p>
+                  </div>
+                  <button
+                    onClick={() => handleShip(c.courierId)}
+                    disabled={submitting}
+                    className="px-5 py-2.5 bg-[#546B41] text-white text-[13px] font-bold rounded-xl hover:bg-[#2F3A22] transition-colors disabled:opacity-50"
+                  >
+                    PICKUP
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export default function ReturnsPage() {
   const [activeTab, setActiveTab] = useState("draft");
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [bulkShipModal, setBulkShipModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [courierModalReturn, setCourierModalReturn] =
     useState<ReturnRequest | null>(null);
   const [cancelModal, setCancelModal] = useState<{
@@ -166,6 +293,27 @@ export default function ReturnsPage() {
                 {selected.length} selected
               </span>
               <div className="flex items-center gap-2">
+                {(() => {
+                  const shippableSelected = selected.filter((id) => {
+                    const r = returns.find((x) => x.id === id);
+                    return r && r.status === "draft";
+                  });
+                  if (shippableSelected.length > 0) {
+                    return (
+                      <button
+                        onClick={() => setBulkShipModal({ open: true, ids: shippableSelected })}
+                        className="bg-[#546B41] text-white rounded-lg px-3 py-1.5 text-xs font-bold hover:bg-[#2F3A22] transition-colors shadow-sm flex items-center gap-1.5"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                        </svg>
+                        Ship Returns ({shippableSelected.length})
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
+
                 <button
                   onClick={() =>
                     alert("Label printing for returns is coming soon.")
@@ -301,6 +449,7 @@ export default function ReturnsPage() {
                       "Value",
                       "Drop Warehouse",
                       "Status",
+                      "Action",
                     ].map((h) => (
                       <th
                         key={h}
@@ -399,6 +548,21 @@ export default function ReturnsPage() {
                             </div>
                           )}
                         </td>
+                        <td className="px-4 py-3">
+                          {r.status === 'draft' ? (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCourierModalReturn(r);
+                              }}
+                              className="px-3 py-1.5 text-xs font-bold bg-[#546B41] text-white rounded-lg hover:bg-[#2F3A22] transition-colors shadow-sm"
+                            >
+                              SHIP
+                            </button>
+                          ) : (
+                            <span className="text-xs text-[#8A9270] italic">—</span>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -441,6 +605,17 @@ export default function ReturnsPage() {
           }}
         />
       )}
+
+      {/* Bulk Ship Modal */}
+      <BulkShipReturnModal
+        open={bulkShipModal.open}
+        returnIds={bulkShipModal.ids}
+        onClose={() => setBulkShipModal({ open: false, ids: [] })}
+        onSuccess={() => {
+          setBulkShipModal({ open: false, ids: [] });
+          load();
+        }}
+      />
 
       <CancelReturnModal
         open={cancelModal.open}

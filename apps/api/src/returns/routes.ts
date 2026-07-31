@@ -5,6 +5,7 @@ import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middle
 import { CourierFactory } from '../couriers/core/CourierFactory';
 import { getAdapter } from '../couriers/adapter';
 import { calculateRate } from '../orders/rating';
+import { processBulkBookReturns, getBulkCourierOptions } from './services';
 
 export const returnsRouter = Router();
 returnsRouter.use(requireAuth, requireRole('seller'));
@@ -237,6 +238,31 @@ returnsRouter.post('/', ah(async (req: AuthedRequest, res) => {
   );
 
   res.status(201).json({ returnRequest: row, message: 'Return request created as draft' });
+}));
+
+// ─────────────────────────────────────────────────────────────────
+// POST /bulk-courier-options — get courier rates for multiple returns
+// ─────────────────────────────────────────────────────────────────
+returnsRouter.post('/bulk-courier-options', ah(async (req: AuthedRequest, res) => {
+  const sellerId = sellerIdOf(req);
+  const { returnIds } = z.object({ returnIds: z.array(z.string()) }).parse(req.body);
+
+  const couriers = await getBulkCourierOptions(sellerId, returnIds);
+  res.json({ couriers });
+}));
+
+// ─────────────────────────────────────────────────────────────────
+// POST /bulk-book — bulk assign couriers and schedule pickup
+// ─────────────────────────────────────────────────────────────────
+returnsRouter.post('/bulk-book', ah(async (req: AuthedRequest, res) => {
+  const sellerId = sellerIdOf(req);
+  const { returnIds, courierId } = z.object({ 
+    returnIds: z.array(z.string()),
+    courierId: z.string().optional(),
+  }).parse(req.body);
+
+  const results = await processBulkBookReturns(sellerId, returnIds, courierId);
+  res.json({ results });
 }));
 
 // ─────────────────────────────────────────────────────────────────
