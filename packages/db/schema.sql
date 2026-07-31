@@ -429,6 +429,14 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
 
+-- ── ADMIN ──────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS admin_impersonation_logs (
+  id SERIAL PRIMARY KEY,
+  admin_email VARCHAR(255) NOT NULL,
+  admin_user_id UUID NOT NULL,
+  seller_id UUID NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);
 -- ── AUDIT LOG ──────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

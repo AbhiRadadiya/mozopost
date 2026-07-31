@@ -86,9 +86,9 @@ export function BulkUploadModal({
         grouped.set(name, { ...r });
       } else {
         const existing = grouped.get(name);
-        const w1 = parseFloat(existing["Lineitem weight"] || 0);
-        const w2 = parseFloat(r["Lineitem weight"] || 0);
-        existing["Lineitem weight"] = w1 + w2;
+        const w1 = parseFloat(existing["Weight"] || existing["weight"] || 0);
+        const w2 = parseFloat(r["Weight"] || r["weight"] || 0);
+        existing["Weight"] = w1 + w2;
       }
     });
 
@@ -116,7 +116,7 @@ export function BulkUploadModal({
       const paymentMode = isPaid ? "Prepaid" : "COD";
 
       const total = parseFloat(row["Total"] || row["Subtotal"] || row["Lineitem price"] || 0);
-      let weight = parseFloat(row["Lineitem weight"] || 0);
+      let weight = parseFloat(row["Weight"] || row["weight"] || 0);
       if (isNaN(weight) || weight <= 0) weight = 0.5;
 
       const dto = {
@@ -203,7 +203,7 @@ export function BulkUploadModal({
         "Shipping Zip": "560001",
         "Financial Status": "pending",
         "Total": "650.00",
-        "Lineitem weight": "0.5"
+        "Weight": "0.5"
       }
     ];
     const ws = XLSX.utils.json_to_sheet(template);

@@ -70,6 +70,7 @@ export default function ProfilePage() {
   // Warehouse Addresses state
   const [addresses, setAddresses] = useState<any[]>([]);
   const [showWarehouseModal, setShowWarehouseModal] = useState(false);
+  const [editingWarehouseId, setEditingWarehouseId] = useState<string | null>(null);
   const [newWarehouse, setNewWarehouse] = useState({
     name: "", contact_name: "", contact_phone: "",
     address_line1: "", city: "", state: "", pincode: "", is_default: false
@@ -244,12 +245,17 @@ export default function ProfilePage() {
     }
   }
 
-  async function handleAddWarehouse() {
+  async function handleSaveWarehouse() {
     try {
       setLoading(true);
-      await api.post("/warehouses", newWarehouse);
+      if (editingWarehouseId) {
+        await api.patch(`/warehouses/${editingWarehouseId}`, newWarehouse);
+      } else {
+        await api.post("/warehouses", newWarehouse);
+      }
       await loadSettings();
       setShowWarehouseModal(false);
+      setEditingWarehouseId(null);
       setNewWarehouse({ name: "", contact_name: "", contact_phone: "", address_line1: "", city: "", state: "", pincode: "", is_default: false });
     } catch (err) {
       alert(apiErrorMessage(err));
@@ -596,6 +602,24 @@ export default function ProfilePage() {
                   <span>{a.is_default ? "Default Warehouse" : "Set as Default"}</span>
                 </button>
                 <div className="border-t border-[#EADFC8] mt-[14px] pt-[12px] flex justify-end gap-[18px]">
+                  <button onClick={() => {
+                    setEditingWarehouseId(a.id);
+                    setNewWarehouse({
+                      name: a.name || "",
+                      contact_name: a.contact_name || "",
+                      contact_phone: a.contact_phone || "",
+                      address_line1: a.address_line1 || "",
+                      city: a.city || "",
+                      state: a.state || "",
+                      pincode: a.pincode || "",
+                      is_default: a.is_default || false
+                    });
+                    setShowWarehouseModal(true);
+                  }} className="text-[#8A9270] cursor-pointer hover:text-[#546B41] transition-colors flex items-center justify-center p-1 rounded-md hover:bg-[#EDF0E4]" title="Edit Warehouse">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
+                    </svg>
+                  </button>
                   <button onClick={() => removeAddress(a.id)} className="text-red-600 cursor-pointer hover:text-red-700 transition-colors flex items-center justify-center p-1 rounded-md hover:bg-red-50" title="Delete Warehouse">
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M3 6h18"></path>
@@ -992,55 +1016,71 @@ export default function ProfilePage() {
       {/* ── ADD WAREHOUSE MODAL ── */}
       <Modal
         isOpen={showWarehouseModal}
-        onClose={() => setShowWarehouseModal(false)}
-        title="Add New Warehouse"
+        onClose={() => {
+          setShowWarehouseModal(false);
+          setEditingWarehouseId(null);
+          setNewWarehouse({ name: "", contact_name: "", contact_phone: "", address_line1: "", city: "", state: "", pincode: "", is_default: false });
+        }}
+        title={editingWarehouseId ? "Edit Warehouse" : "Add New Warehouse"}
         width="500px"
       >
         <div className="space-y-4">
           <div>
             <label className="block text-[12px] text-[#6B7556] mb-[6px]">Warehouse Name *</label>
-            <input type="text" value={newWarehouse.name} onChange={(e) => setNewWarehouse({...newWarehouse, name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" placeholder="e.g. Surat Primary Hub" />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Name</label>
-              <input type="text" value={newWarehouse.contact_name} onChange={(e) => setNewWarehouse({...newWarehouse, contact_name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              <input type="text" value={newWarehouse.name} onChange={(e) => setNewWarehouse({...newWarehouse, name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" placeholder="e.g. Surat Primary Hub" />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Name</label>
+                <input type="text" value={newWarehouse.contact_name} onChange={(e) => setNewWarehouse({...newWarehouse, contact_name: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Phone</label>
+                <input type="text" value={newWarehouse.contact_phone} onChange={(e) => setNewWarehouse({...newWarehouse, contact_phone: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              </div>
             </div>
             <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Contact Phone</label>
-              <input type="text" value={newWarehouse.contact_phone} onChange={(e) => setNewWarehouse({...newWarehouse, contact_phone: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Address Line 1 *</label>
+              <input type="text" value={newWarehouse.address_line1} onChange={(e) => setNewWarehouse({...newWarehouse, address_line1: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+            </div>
+            <div className="grid grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[12px] text-[#6B7556] mb-[6px]">City *</label>
+                <input type="text" value={newWarehouse.city} onChange={(e) => setNewWarehouse({...newWarehouse, city: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[#6B7556] mb-[6px]">State *</label>
+                <input type="text" value={newWarehouse.state} onChange={(e) => setNewWarehouse({...newWarehouse, state: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[#6B7556] mb-[6px]">Pincode *</label>
+                <input type="text" value={newWarehouse.pincode} onChange={(e) => setNewWarehouse({...newWarehouse, pincode: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2 mt-2">
+              <input type="checkbox" id="is_default_wh" checked={newWarehouse.is_default} onChange={(e) => setNewWarehouse({...newWarehouse, is_default: e.target.checked})} className="accent-[#546B41] cursor-pointer" />
+              <label htmlFor="is_default_wh" className="text-[13px] text-[#2F3A22] cursor-pointer">Set as default warehouse</label>
+            </div>
+            <div className="flex gap-[12px] pt-[8px]">
+              <button
+                onClick={() => {
+                  setShowWarehouseModal(false);
+                  setEditingWarehouseId(null);
+                  setNewWarehouse({ name: "", contact_name: "", contact_phone: "", address_line1: "", city: "", state: "", pincode: "", is_default: false });
+                }}
+                className="flex-1 py-[12px] border border-[#EADFC8] text-[#8A9270] text-[14px] font-bold rounded-[8px] hover:bg-[#FAF7F2] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveWarehouse}
+                disabled={loading}
+                className="flex-1 py-[12px] bg-[#546B41] text-white text-[14px] font-bold rounded-[8px] hover:bg-[#3E522D] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {loading ? "Saving..." : "Save Warehouse"}
+              </button>
             </div>
           </div>
-          <div>
-            <label className="block text-[12px] text-[#6B7556] mb-[6px]">Address Line 1 *</label>
-            <input type="text" value={newWarehouse.address_line1} onChange={(e) => setNewWarehouse({...newWarehouse, address_line1: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
-          </div>
-          <div className="grid grid-cols-3 gap-4">
-            <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[6px]">City *</label>
-              <input type="text" value={newWarehouse.city} onChange={(e) => setNewWarehouse({...newWarehouse, city: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
-            </div>
-            <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[6px]">State *</label>
-              <input type="text" value={newWarehouse.state} onChange={(e) => setNewWarehouse({...newWarehouse, state: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
-            </div>
-            <div>
-              <label className="block text-[12px] text-[#6B7556] mb-[6px]">Pincode *</label>
-              <input type="text" value={newWarehouse.pincode} onChange={(e) => setNewWarehouse({...newWarehouse, pincode: e.target.value})} className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[10px] text-[14px] outline-none" />
-            </div>
-          </div>
-          <div className="flex items-center gap-2 mt-2">
-            <input type="checkbox" id="is_default_wh" checked={newWarehouse.is_default} onChange={(e) => setNewWarehouse({...newWarehouse, is_default: e.target.checked})} className="accent-[#546B41] cursor-pointer" />
-            <label htmlFor="is_default_wh" className="text-[13px] text-[#2F3A22] cursor-pointer">Set as default warehouse</label>
-          </div>
-          <button 
-            onClick={handleAddWarehouse} 
-            disabled={loading}
-            className="w-full mt-4 bg-[#546B41] text-[#FFF8EC] rounded-[8px] py-[11px] font-semibold hover:bg-[#455835] transition-colors disabled:opacity-50"
-          >
-            {loading ? "Saving..." : "Add Warehouse"}
-          </button>
-        </div>
       </Modal>
     </div>
   );
