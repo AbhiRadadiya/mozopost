@@ -300,25 +300,7 @@ export default function ProfilePage() {
     }
   }
 
-  function moveTplUp(index: number) {
-    if (index === 0) return;
-    const newList = [...tplList];
-    const temp = newList[index - 1];
-    newList[index - 1] = newList[index];
-    newList[index] = temp;
-    setTplList(newList);
-    autoSaveTpl(newList);
-  }
 
-  function moveTplDown(index: number) {
-    if (index === tplList.length - 1) return;
-    const newList = [...tplList];
-    const temp = newList[index + 1];
-    newList[index + 1] = newList[index];
-    newList[index] = temp;
-    setTplList(newList);
-    autoSaveTpl(newList);
-  }
 
   function handleDragStart(index: number) {
     setDraggedItemIndex(index);
@@ -841,24 +823,6 @@ export default function ProfilePage() {
                     )}
 
                     <div className="ml-auto flex items-center gap-[10px] shrink-0">
-                      <div className="flex flex-col gap-[2px] leading-none select-none">
-                        <button
-                          onClick={() => moveTplUp(index)}
-                          disabled={index === 0}
-                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                          title="Move up in priority"
-                        >
-                          ▲
-                        </button>
-                        <button
-                          onClick={() => moveTplDown(index)}
-                          disabled={index === tplList.length - 1}
-                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                          title="Move down in priority"
-                        >
-                          ▼
-                        </button>
-                      </div>
                       <button
                         onClick={() => toggleTplEnabled(index)}
                         title={t.is_enabled ? "Turn this courier off" : "Turn this courier on"}
