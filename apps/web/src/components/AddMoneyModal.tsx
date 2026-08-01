@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
 import { Modal } from "./ui/Modal";
+import { notifyWalletChanged } from "@/lib/wallet-events";
 
 /* ── Extend window to accept Razorpay SDK ── */
 declare global {
@@ -353,7 +354,14 @@ export function AddMoneyModal({
               has been added to your Mozopost wallet.
             </p>
             <button
-              onClick={() => { onClose(); window.location.reload(); }}
+              // No `window.location.reload()` here any more. The reload wiped
+              // the orders page's React state before it could reopen the
+              // pending-ship modal, so after topping up to cover the orders
+              // that failed on balance the seller landed on a blank order list
+              // and had to hunt for them again. `notifyWalletChanged()` refreshes
+              // the header pill (the only thing the reload was really buying us)
+              // and `onClose()` lets the caller decide what happens next.
+              onClick={() => { notifyWalletChanged(); onClose(); }}
               className="px-8 py-3 rounded-xl bg-[#16A34A] text-white font-semibold text-sm hover:bg-[#15803D] active:bg-[#166534] transition-colors shadow-sm"
             >
               Done

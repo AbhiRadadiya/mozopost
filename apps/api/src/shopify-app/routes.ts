@@ -454,6 +454,9 @@ shopifyAppRouter.put(
           throw new ApiError(422, `Cannot cancel order in status "${order.status}". Contact Mozopost support.`);
         }
         if (order.status !== 'cancelled') {
+          // Merchant-initiated cancel (from their Shopify store) — same as
+          // cancelling inside Mozopost, so the freight comes back. Courier-side
+          // outcomes like RTO never reach this path and never refund.
           await client.query(`UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [order.id]);
           if (order.status === 'booked' && parseFloat(order.total_freight) > 0) {
             await creditWallet(client, sellerId, {

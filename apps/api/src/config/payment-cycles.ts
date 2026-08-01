@@ -11,7 +11,13 @@
  */
 import { queryOne } from '../db/pool';
 
-/** Everything `sellers.payment_cycle` accepts. 'custom' is legacy-only. */
+/**
+ * Everything `sellers.payment_cycle` accepts.
+ *
+ * 'custom' used to sit here as a legacy value with no UI behind it. Migration
+ * 037 cleared the last of it (no seller was on it), so accepting it would only
+ * let a hand-made API call put a seller on a cycle nothing can display or edit.
+ */
 export const PAYMENT_CYCLES = [
   'D1',
   'D2',
@@ -21,23 +27,17 @@ export const PAYMENT_CYCLES = [
   'D6',
   'D7',
   'weekly',
-  'custom',
 ] as const;
 
 /**
- * Cycles a human can pick — Super Admin's default and the KYC pills. Order is
- * the display order: the daily range first, Weekly last.
+ * Cycles a human can pick — Super Admin's default and the KYC pills, in display
+ * order (daily range first, Weekly last).
+ *
+ * Identical to `PAYMENT_CYCLES` now that 'custom' is gone: there is no longer a
+ * value the API accepts but the UI cannot offer. Derived rather than retyped so
+ * the two can never drift apart again.
  */
-export const SELECTABLE_PAYMENT_CYCLES = [
-  'D1',
-  'D2',
-  'D3',
-  'D4',
-  'D5',
-  'D6',
-  'D7',
-  'weekly',
-] as const;
+export const SELECTABLE_PAYMENT_CYCLES = PAYMENT_CYCLES;
 
 export const PAYMENT_CYCLE_LABELS: Record<string, string> = {
   D1: 'D+1',
@@ -48,7 +48,6 @@ export const PAYMENT_CYCLE_LABELS: Record<string, string> = {
   D6: 'D+6',
   D7: 'D+7',
   weekly: 'Weekly',
-  custom: 'Custom',
 };
 
 /** Platform default from global_settings; falls back to D2. */

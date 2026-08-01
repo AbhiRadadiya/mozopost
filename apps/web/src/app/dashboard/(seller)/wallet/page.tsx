@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Script from "next/script";
 import { api, apiErrorMessage } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { Modal } from "@/components/ui/Modal";
 import { InvoiceGenerator } from "./InvoiceGenerator";
 
@@ -33,17 +31,12 @@ interface CreditInfo {
   } | null;
 }
 
-const RAZORPAY_KEY = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
-
 export default function WalletPage() {
-  const fetchMe = useAuthStore((s) => s.fetchMe);
   const [balance, setBalance] = useState<number | null>(null);
   const [credit, setCredit] = useState<CreditInfo | null>(null);
   const [txns, setTxns] = useState<Txn[]>([]);
   const [metrics, setMetrics] = useState<any>(null);
-  const [amount, setAmount] = useState("1000");
   const [loading, setLoading] = useState(true);
-  const [recharging, setRecharging] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
@@ -90,60 +83,15 @@ export default function WalletPage() {
     }
   }
 
-  async function handleRecharge() {
-    setError("");
-    setMessage("");
-    const amt = parseFloat(amount);
-    if (!amt || amt < 100) {
-      setError("Minimum recharge amount is ₹100");
-      return;
-    }
-    setRecharging(true);
-    try {
-      const { data } = await api.post("/wallet/recharge/create", {
-        amount: amt,
-      });
-
-      if (data.mock) {
-        setMessage(data.message);
-        await load();
-        await fetchMe();
-        setRecharging(false);
-        return;
-      }
-
-      const options = {
-        key: RAZORPAY_KEY || data.keyId,
-        amount: Math.round(amt * 100),
-        currency: "INR",
-        name: "Mozopost",
-        description: "Wallet Recharge",
-        order_id: data.razorpayOrderId,
-        handler: async (response: any) => {
-          try {
-            await api.post("/wallet/recharge/verify", {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-              amount: amt,
-            });
-            setMessage("Payment successful — wallet credited!");
-            await load();
-            await fetchMe();
-          } catch (err) {
-            setError(apiErrorMessage(err));
-          }
-        },
-        theme: { color: "#4F46E5" },
-      };
-      const rzp = new (window as any).Razorpay(options);
-      rzp.open();
-    } catch (err) {
-      setError(apiErrorMessage(err));
-    } finally {
-      setRecharging(false);
-    }
-  }
+  // Recharge lives in `AddMoneyModal` (opened via the `openWalletModal` event
+  // that the seller layout listens for), which talks to `/payments/razorpay/*`.
+  //
+  // This page used to carry its own copy that posted to `/wallet/recharge/create`
+  // and `/wallet/recharge/verify` — neither route has ever existed on the API,
+  // so it would have 404'd the moment anything called it. It was unreachable
+  // (no button wired to it), so it sat here as a trap for the next person to
+  // hook it up. Removed along with its `amount` / `recharging` / Razorpay-script
+  // state so there is exactly one recharge path.
 
   function handleDownloadInvoices() {
     if (selectedTxns.size === 0) return;
@@ -191,11 +139,8 @@ export default function WalletPage() {
 
   return (
     <div className="animate-fade-up mx-auto ">
-      <Script
-        src="https://checkout.razorpay.com/v1/checkout.js"
-        strategy="lazyOnload"
-      />
-
+      {/* Razorpay's script is loaded by AddMoneyModal, the one place that opens
+          checkout — this page only reads the wallet. */}
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-3">
           <h1 className="text-[22px] font-bold text-[#2F3A22] tracking-tight">

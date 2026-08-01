@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/store/auth";
 import { AddMoneyModal } from "@/components/AddMoneyModal";
 import { api } from "@/lib/api";
+import { onWalletChanged } from "@/lib/wallet-events";
 import {
   BrandMark,
   SIDEBAR_ROW,
@@ -141,21 +142,26 @@ export default function DashboardLayout({
     fetchMe();
   }, [fetchMe]);
 
+  const fetchWallet = useCallback(async () => {
+    try {
+      const { data } = await api.get("/wallet");
+      // `?? 0`, not `if (balance)` — a balance of exactly 0 is a real value and
+      // was previously skipped, leaving the pill showing the last non-zero
+      // figure after a seller spent everything.
+      setApiWalletBalance(parseFloat(data?.wallet?.balance ?? "0"));
+    } catch (err) {
+      console.error("Failed to fetch wallet", err);
+    }
+  }, []);
+
   useEffect(() => {
-    async function fetchWallet() {
-      try {
-        const { data } = await api.get("/wallet");
-        if (data?.wallet?.balance) {
-          setApiWalletBalance(parseFloat(data.wallet.balance));
-        }
-      } catch(err) {
-        console.error("Failed to fetch wallet", err);
-      }
-    }
-    if (user && !loading) {
-      fetchWallet();
-    }
-  }, [user, loading]);
+    if (user && !loading) fetchWallet();
+  }, [user, loading, fetchWallet]);
+
+  // The pill is on every page, so it has to react to money moving anywhere —
+  // shipping, cancelling, recharging. Without this it only refreshed on mount
+  // and kept showing the pre-shipment balance until a full page reload.
+  useEffect(() => onWalletChanged(fetchWallet), [fetchWallet]);
 
   useEffect(() => {
     if (!loading && !user) router.replace("/login");

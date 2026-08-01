@@ -29,11 +29,11 @@ const PAYMENT_CYCLES = [
 ] as const;
 
 /**
- * Every value the API accepts. 'custom' is intentionally not offered as a pill
- * any more, but it stays recognised here so a seller already on 'custom' keeps
- * that value instead of being silently rewritten on the next save.
+ * Every value the API accepts — now exactly the pills above. The legacy 'custom'
+ * cycle used to be recognised here but never offered; migration 037 retired it
+ * (no seller was on it), so pill list and accepted list are the same thing.
  */
-const KNOWN_PAYMENT_CYCLES = [...PAYMENT_CYCLES.map((c) => c.id), "custom"] as const;
+const KNOWN_PAYMENT_CYCLES = PAYMENT_CYCLES.map((c) => c.id);
 
 /**
  * How the seller pays for freight. Only Wallet is wired into booking today —
@@ -93,6 +93,15 @@ export default function KycPage() {
 
   // Onboard & Approve modal state
   const [kycDocs, setKycDocs] = useState<Record<string, boolean>>({});
+  /**
+   * The cycle this seller will be onboarded on.
+   *
+   * ② always shows exactly what will be saved — the seller's own cycle if they
+   * have one, otherwise the platform default from Super Admin → Global Settings.
+   * Whatever is showing when Approve/Hold is pressed gets written to the seller,
+   * so onboarding always ends with a concrete cycle on the account rather than
+   * an implicit one.
+   */
   const [paymentCycle, setPaymentCycle] = useState<string>("D2");
   const [billingMode, setBillingMode] = useState<string>("wallet");
   const [isPrime, setIsPrime] = useState<boolean>(false);
@@ -164,7 +173,9 @@ export default function KycPage() {
         buildSellerRatesPayload(rateDrafts, slabFilter),
       );
 
-      // 2. KYC verdict + commercial terms
+      // 2. KYC verdict + commercial terms. `paymentCycle` is omitted unless the
+      // exec actually picked one, so an untouched ② leaves the seller inheriting
+      // the platform default instead of freezing today's default onto them.
       await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
         kycStatus: "verified",
         paymentCycle,
@@ -212,6 +223,8 @@ export default function KycPage() {
     try {
       await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
         kycStatus: "submitted",
+        // Same rule as Approve — an untouched ② must not overwrite the seller's
+        // "inherit the platform default" state.
         paymentCycle,
         billingMode,
         isPrime,
@@ -477,8 +490,9 @@ export default function KycPage() {
               <>This seller already has their own cycle. Changing it saves against this seller only.</>
             ) : (
               <>
-                Pre-selected from the platform default (Super Admin → Global Settings). Pick a
-                different one if this seller has asked for it — it saves for this seller only.
+                Pre-selected from the platform default (Super Admin → Global Settings). Whatever is
+                selected here is what gets saved on this seller when you Approve — pick a different
+                one if this seller has asked for it.
               </>
             )}
           </div>

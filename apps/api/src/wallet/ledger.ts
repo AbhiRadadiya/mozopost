@@ -367,15 +367,26 @@ export async function recoverCreditFromCod(
   facilityId: string,
   settlementAmount: number,
 ): Promise<{ recovered: number; releasedToMerchant: number; newOutstanding: number }> {
-  const facilityRes = await client.query<{ id: string; seller_id: string; credit_limit: string }>(
-    `SELECT id, seller_id, credit_limit FROM credit_facilities WHERE id = $1 FOR UPDATE`,
+  // Resolve the owner WITHOUT locking first. Taking the `credit_facilities`
+  // lock before `wallets` would invert the order every other function in this
+  // file uses, so an admin COD recovery running while the same seller is
+  // booking an order could deadlock — each holding the row the other waits on.
+  const ownerRes = await client.query<{ seller_id: string }>(
+    `SELECT seller_id FROM credit_facilities WHERE id = $1`,
+    [facilityId],
+  );
+  if (!ownerRes.rows.length) throw new Error('Credit facility not found');
+  const { seller_id: sellerId } = ownerRes.rows[0];
+
+  // Wallet first, then the facility — the order used everywhere else here.
+  const wallet = await lockWallet(client, sellerId);
+  if (!wallet) throw new Error('Wallet not found for this account.');
+
+  const facilityRes = await client.query<{ id: string; credit_limit: string }>(
+    `SELECT id, credit_limit FROM credit_facilities WHERE id = $1 FOR UPDATE`,
     [facilityId],
   );
   if (!facilityRes.rows.length) throw new Error('Credit facility not found');
-  const { seller_id: sellerId } = facilityRes.rows[0];
-
-  const wallet = await lockWallet(client, sellerId);
-  if (!wallet) throw new Error('Wallet not found for this account.');
 
   const settlement = round2(settlementAmount);
   const recover = round2(Math.min(wallet.creditOutstanding, settlement));

@@ -347,13 +347,25 @@ superAdminRatesRouter.put(
   }),
 );
 
-/** DELETE /api/v1/super-admin/rates/:tier/:courierId */
+/**
+ * DELETE /api/v1/super-admin/rates/:tier/:courierId — REMOVED ON PURPOSE.
+ *
+ * Rates may be edited, never deleted. Deleting a courier's `base_rates` wiped
+ * the floor that `assertAboveBase` checks, and that guard short-circuits when
+ * no base slabs exist ("no floor configured yet") — so one delete re-opened
+ * every protection on the tier above it. A ₹70-cost courier could then be sold
+ * at ₹1 with nothing rejecting the write.
+ *
+ * Kept as an explicit 405 rather than dropping the route, so an older UI build
+ * still calling it gets a clear reason instead of a confusing 404.
+ */
 superAdminRatesRouter.delete(
   '/:tier/:courierId',
-  ah(async (req, res) => {
-    const tier = parseTier(req.params.tier);
-    await query(`DELETE FROM ${RATE_TABLE[tier]} WHERE courier_id = $1`, [req.params.courierId]);
-    res.json({ message: 'Rates removed' });
+  ah(async (_req, _res) => {
+    throw new ApiError(
+      405,
+      'Rates cannot be deleted — edit the slabs instead. Removing a tier would drop the price floor that protects the tiers above it.',
+    );
   }),
 );
 

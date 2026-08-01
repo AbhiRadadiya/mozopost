@@ -27,7 +27,10 @@ const SETTING_OPTIONS: Record<string, { value: string; label: string }[]> = {
 const SETTING_HINTS: Record<string, string> = {
   default_payment_cycle:
     'Applies to every seller who has not been given a specific cycle during KYC Onboard & Approve.',
-  gst_rate: 'GST % added to freight at booking and shown on seller rate cards.',
+  gst_rate:
+    'GST % contained INSIDE every configured rate. Rates are GST-inclusive — the ' +
+    'figure you set on Base/Global Rate is the final price charged; this % is only ' +
+    'used to split out the tax for invoices. It is never added on top.',
 };
 
 export default function GlobalSettingsPage() {

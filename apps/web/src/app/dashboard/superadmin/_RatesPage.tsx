@@ -90,21 +90,10 @@ export function SuperAdminRatesPage({ tier }: { tier: RateTier }) {
     }
   }
 
-  async function handleDelete(group: CourierRateGroup) {
-    const ok = window.confirm(
-      `Remove all ${TIER_LABEL[tier].toLowerCase()}s for ${group.courier_name}? ` +
-        `${group.slabs.length} weight slab(s) will be deleted.`,
-    );
-    if (!ok) return;
-    setErr("");
-    try {
-      await api.delete(`/super-admin/rates/${tier}/${group.courier_id}`);
-      flash(`${TIER_LABEL[tier]}s removed for ${group.courier_name}`);
-      await load();
-    } catch (e) {
-      setErr(apiErrorMessage(e));
-    }
-  }
+  // No delete handler on purpose — rates are edited, never removed. Deleting a
+  // courier's Base Rate wiped the floor that Global and Seller rates are checked
+  // against, so a courier costing ₹70 could then be sold at ₹1 with nothing
+  // rejecting it. The API refuses the delete too (405).
 
   return (
     <div className="animate-fade-up">
@@ -136,7 +125,6 @@ export function SuperAdminRatesPage({ tier }: { tier: RateTier }) {
         rates={rates}
         loading={loading}
         onEdit={openEdit}
-        onDelete={handleDelete}
         emptyText={`Use “+ Add New” to configure your first ${TIER_LABEL[tier].toLowerCase()}.`}
       />
 

@@ -62,6 +62,7 @@ export function PendingShipModal({
   open,
   pending,
   walletBalance,
+  creditAvailable = 0,
   shipping,
   onClose,
   onShip,
@@ -70,6 +71,14 @@ export function PendingShipModal({
   open: boolean;
   pending: ShipResultRow[];
   walletBalance: number;
+  /**
+   * Unused credit room (`credit_limit - credit_outstanding`) for sellers on a
+   * postpaid facility, 0 for everyone else. Booking spends wallet cash first and
+   * then draws on this, so leaving it out made the modal tell a seller with
+   * credit that they could ship fewer orders than the backend would actually
+   * accept — sometimes "none of these yet" when every one would have gone.
+   */
+  creditAvailable?: number;
   shipping: boolean;
   onClose: () => void;
   onShip: (orderIds: string[]) => void;
@@ -78,11 +87,13 @@ export function PendingShipModal({
   if (!open || pending.length === 0) return null;
 
   const needed = pending.reduce((sum, r) => sum + (r.required ?? 0), 0);
-  const short = Math.max(0, needed - walletBalance);
+  // What can actually be spent, matching `debitWalletOrCredit` on the server.
+  const spendable = walletBalance + Math.max(0, creditAvailable);
+  const short = Math.max(0, needed - spendable);
 
   // Walk the balance down the list exactly like the booking loop does, so the
   // count on the button is the count the seller will actually get.
-  let remaining = walletBalance;
+  let remaining = spendable;
   const affordable = new Set<string>();
   for (const r of pending) {
     const cost = r.required ?? 0;
@@ -126,7 +137,11 @@ export function PendingShipModal({
           {[
             { label: "Orders", value: String(pending.length) },
             { label: "Freight needed", value: inr(needed) },
-            { label: "Wallet balance", value: inr(walletBalance) },
+            // Sellers on credit spend cash first, then credit — so show the
+            // combined figure the booking will actually draw on, not just cash.
+            creditAvailable > 0
+              ? { label: "Wallet + credit", value: inr(spendable) }
+              : { label: "Wallet balance", value: inr(walletBalance) },
           ].map((s) => (
             <div key={s.label} className="rounded-[10px] border border-[#EADFC8] bg-[#FFFDF7] px-[11px] py-[10px]">
               <div className="text-[9.5px] font-bold text-[#A59A7E] uppercase tracking-wider">{s.label}</div>
