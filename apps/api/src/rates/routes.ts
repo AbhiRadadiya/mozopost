@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
-import { quoteFromSlabs, sortSlabs } from './pricing';
+import { quoteFromSlabs } from './pricing';
 import {
   RateRecord,
   RateTier,
@@ -35,16 +35,28 @@ export interface CourierRateGroup {
   slabs: SlabDto[];
   /** Only present on seller-facing responses. */
   source?: 'seller' | 'global';
+  /** Seller-facing: false when Super Admin has the courier down platform-wide. */
+  courier_available?: boolean;
 }
 
 /**
  * Flat rate rows → one group per courier. COD is stored on every row but is
  * conceptually per-courier, so the lowest slab's value is authoritative.
+ *
+ * Courier order is whatever order the caller's query produced, and is preserved:
+ * `listTier` sorts alphabetically, `effectiveRatesAll` sorts by the seller's own
+ * courier priority. Previously this ran a global `sortSlabs` across every row
+ * and then re-sorted the groups by name, which threw both orderings away — the
+ * seller's rate card could not follow their priority list.
+ *
+ * Both callers already order slabs ascending within a courier, so the first row
+ * seen for a courier is still its lowest slab; slabs are re-sorted here anyway
+ * so the invariant does not depend on the caller.
  */
 function groupByCourier(rows: (RateRecord & { source?: string })[]): CourierRateGroup[] {
   const byCourier = new Map<string, CourierRateGroup>();
 
-  for (const row of sortSlabs(rows) as (RateRecord & { source?: string })[]) {
+  for (const row of rows) {
     let group = byCourier.get(row.courier_id);
     if (!group) {
       group = {
@@ -56,6 +68,9 @@ function groupByCourier(rows: (RateRecord & { source?: string })[]): CourierRate
         is_active: row.is_active,
         slabs: [],
         ...(row.source ? { source: row.source as 'seller' | 'global' } : {}),
+        ...(row.courier_available === undefined
+          ? {}
+          : { courier_available: row.courier_available }),
       };
       byCourier.set(row.courier_id, group);
     }
@@ -67,7 +82,11 @@ function groupByCourier(rows: (RateRecord & { source?: string })[]): CourierRate
     });
   }
 
-  return [...byCourier.values()].sort((a, b) => a.courier_name.localeCompare(b.courier_name));
+  for (const group of byCourier.values()) {
+    group.slabs.sort((a, b) => Number(a.weight_slab_kg) - Number(b.weight_slab_kg));
+  }
+
+  return [...byCourier.values()];
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -122,6 +141,105 @@ async function assertAboveBase(courierId: string, slabs: { weightSlabKg: number;
       throw new ApiError(
         422,
         `Rate for ${s.weightSlabKg} kg (₹${s.fwdRate.toFixed(2)}) is below the base rate of ₹${floor.freight.toFixed(2)}`,
+      );
+    }
+  }
+}
+
+/**
+ * The mirror of `assertAboveBase`, run when the BASE tier is written.
+ *
+ * Base is the floor, so raising it can strand prices that already sit above the
+ * old floor and below the new one. Only the global write was ever checked, so a
+ * base edit silently pushed the platform into selling below cost — and the
+ * damage only surfaced later, when the next edit to that courier's global rates
+ * failed validation on a slab the user had not touched.
+ *
+ * Every existing global and per-seller rate is re-priced against the proposed
+ * base using the same "nearest slab up + 0.50 kg overflow" rule the booking
+ * engine uses, and the write is refused if any of them would fall through the
+ * new floor. Refusing is deliberate: the alternative is to quietly raise a
+ * seller's agreed price, which is not a decision this endpoint gets to make.
+ */
+async function assertBaseFitsDependents(
+  courierId: string,
+  baseSlabs: { weightSlabKg: number; fwdRate: number; addlRate: number }[],
+) {
+  const asRows = baseSlabs.map((s) => ({
+    weight_slab_kg: String(s.weightSlabKg),
+    fwd_rate: String(s.fwdRate),
+    addl_rate: String(s.addlRate),
+    cod_charge_fixed: '0',
+    cod_charge_pct: '0',
+  }));
+
+  const courier = await queryOne<{ name: string }>(`SELECT name FROM couriers WHERE id = $1`, [
+    courierId,
+  ]);
+  const name = courier?.name ?? 'Courier';
+
+  const conflicts: string[] = [];
+
+  const globals = await query<{ weight_slab_kg: string; fwd_rate: string }>(
+    `SELECT weight_slab_kg, fwd_rate FROM global_rates
+      WHERE courier_id = $1 AND is_active = true ORDER BY weight_slab_kg`,
+    [courierId],
+  );
+  for (const g of globals) {
+    const floor = quoteFromSlabs(asRows, Number(g.weight_slab_kg));
+    if (floor && Number(g.fwd_rate) < floor.freight) {
+      conflicts.push(
+        `Global Rate ${Number(g.weight_slab_kg)} kg is ₹${Number(g.fwd_rate).toFixed(2)}, new floor would be ₹${floor.freight.toFixed(2)}`,
+      );
+    }
+  }
+
+  const sellers = await query<{ business_name: string; weight_slab_kg: string; fwd_rate: string }>(
+    `SELECT s.business_name, sr.weight_slab_kg, sr.fwd_rate
+       FROM seller_rates sr
+       JOIN sellers s ON s.id = sr.seller_id
+      WHERE sr.courier_id = $1 AND sr.is_active = true
+      ORDER BY s.business_name, sr.weight_slab_kg`,
+    [courierId],
+  );
+  for (const r of sellers) {
+    const floor = quoteFromSlabs(asRows, Number(r.weight_slab_kg));
+    if (floor && Number(r.fwd_rate) < floor.freight) {
+      conflicts.push(
+        `${r.business_name} — ${Number(r.weight_slab_kg)} kg is ₹${Number(r.fwd_rate).toFixed(2)}, new floor would be ₹${floor.freight.toFixed(2)}`,
+      );
+    }
+  }
+
+  if (conflicts.length) {
+    const shown = conflicts.slice(0, 6).join(' · ');
+    const more = conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : '';
+    throw new ApiError(
+      422,
+      `This Base Rate would push ${conflicts.length} existing rate(s) for ${name} below cost. ` +
+        `Raise them first, or lower this base. ${shown}${more}`,
+    );
+  }
+}
+
+/**
+ * A weight ladder where a heavier slab costs less than a lighter one is almost
+ * always a typo, and it silently breaks pricing: "nearest slab up" then quotes a
+ * 2 kg parcel cheaper than a 1 kg one, and the floor for heavy parcels collapses
+ * to the low value. Caught at entry instead of surfacing as a strange quote.
+ */
+const TIER_LABEL: Record<RateTier, string> = { base: 'Base Rate', global: 'Global Rate' };
+
+function assertLadderRises(slabs: { weightSlabKg: number; fwdRate: number }[], tier: RateTier) {
+  const sorted = [...slabs].sort((a, b) => a.weightSlabKg - b.weightSlabKg);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (curr.fwdRate < prev.fwdRate) {
+      throw new ApiError(
+        422,
+        `${TIER_LABEL[tier]}: ${curr.weightSlabKg} kg (₹${curr.fwdRate.toFixed(2)}) cannot cost less ` +
+          `than ${prev.weightSlabKg} kg (₹${prev.fwdRate.toFixed(2)}) — a heavier parcel must never be cheaper.`,
       );
     }
   }
@@ -193,7 +311,10 @@ superAdminRatesRouter.post(
       );
     }
 
+    assertLadderRises(dto.slabs, tier);
     if (tier === 'global') await assertAboveBase(dto.courierId, dto.slabs);
+    // Base is the floor — raising it must not strand a global or seller rate below cost.
+    if (tier === 'base') await assertBaseFitsDependents(dto.courierId, dto.slabs);
 
     await replaceCourierRates(tier, dto);
     res.status(201).json({ message: 'Rates added', courierId: dto.courierId });
@@ -216,7 +337,10 @@ superAdminRatesRouter.put(
     ]);
     if (!existing.length) throw new ApiError(404, 'No rates configured for this courier');
 
+    assertLadderRises(dto.slabs, tier);
     if (tier === 'global') await assertAboveBase(dto.courierId, dto.slabs);
+    // Base is the floor — raising it must not strand a global or seller rate below cost.
+    if (tier === 'base') await assertBaseFitsDependents(dto.courierId, dto.slabs);
 
     await replaceCourierRates(tier, dto);
     res.json({ message: 'Rates updated', courierId: dto.courierId });

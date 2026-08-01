@@ -105,6 +105,15 @@ export function errorHandler(err: any, req: Request, res: Response, next: NextFu
     const errorMessages = err.errors.map((e) => e.message).join(', ');
     return res.status(400).json({ error: `Validation error: ${errorMessages}`, details: err.errors });
   }
+  // A wallet that cannot cover a debit is a client-side condition, not a crash.
+  // Thrown from wallet/ledger.ts; matched by name so this file needs no import.
+  if (err?.name === 'InsufficientBalanceError') {
+    return res.status(422).json({
+      error: err.message,
+      required: err.required,
+      available: err.available,
+    });
+  }
   console.error('[unhandled error]', err);
   return res.status(500).json({ error: err.message || 'Internal server error' });
 }

@@ -105,9 +105,8 @@ DO $$ BEGIN CREATE TYPE credit_status AS ENUM
   ('active','frozen','suspended','removed');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
-DO $$ BEGIN CREATE TYPE credit_billing_cycle AS ENUM
-  ('daily','D1','D2','weekly','fortnightly','monthly');
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- NOTE: `credit_billing_cycle` was removed (migration 027). A credit facility
+-- has no cycle of its own — sellers.payment_cycle is the single source of truth.
 
 -- ──────────────────────────────────────────────────────────────────
 -- PART 3 — SHARED TRIGGER FUNCTION (must exist before tables)
@@ -539,7 +538,6 @@ CREATE TABLE IF NOT EXISTS credit_facilities (
   seller_id           UUID UNIQUE NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
   credit_limit        DECIMAL(12,2) NOT NULL DEFAULT 0,
   status              credit_status NOT NULL DEFAULT 'active',
-  billing_cycle       credit_billing_cycle NOT NULL DEFAULT 'D2',
   auto_block_at_limit BOOLEAN DEFAULT true,
   alert_threshold_pct INT DEFAULT 80,
   assigned_by         UUID REFERENCES users(id),
@@ -585,7 +583,7 @@ ORDER BY wd.created_at DESC;
 
 CREATE OR REPLACE VIEW credit_utilization_summary AS
 SELECT cf.id, s.business_name, u.email,
-       cf.credit_limit, cf.status, cf.billing_cycle,
+       cf.credit_limit, cf.status,
        w.balance           AS wallet_balance,
        w.credit_outstanding,
        cf.credit_limit - w.credit_outstanding AS available_credit,
@@ -713,8 +711,9 @@ INSERT INTO global_settings (key, value) VALUES
   ('low_balance_alert',      '500'),
   ('gst_rate',               '18'),
   ('max_bulk_upload_rows',   '500'),
-  ('weight_dispute_auto_flag_pct', '20'),
-  ('credit_default_billing_cycle', '"D2"')
+  ('weight_dispute_auto_flag_pct', '20')
+-- 'credit_default_billing_cycle' removed (migration 025): nothing read it.
+-- The cycle lives on sellers.payment_cycle, set during KYC Onboard & Approve.
 ON CONFLICT (key) DO NOTHING;
 
 -- ──────────────────────────────────────────────────────────────────
@@ -1075,10 +1074,10 @@ BEGIN
 
   -- ── CREDIT FACILITY (Riya Fashion) ───────────────────────────────
   INSERT INTO credit_facilities (
-    seller_id,credit_limit,status,billing_cycle,
+    seller_id,credit_limit,status,
     auto_block_at_limit,alert_threshold_pct,assigned_by
   ) VALUES (
-    v_seller2_id,50000,'active','D1',
+    v_seller2_id,50000,'active',
     true,80,v_admin_uid
   )
   ON CONFLICT (seller_id) DO NOTHING;

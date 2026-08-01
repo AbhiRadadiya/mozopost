@@ -1,6 +1,6 @@
 import { query, queryOne } from '../db/pool';
 import { CourierFactory } from '../couriers/core/CourierFactory';
-import { quoteFromSlabs, codChargeFor, withGst } from '../rates/pricing';
+import { quoteFromSlabs, codChargeFor, splitGst } from '../rates/pricing';
 import { effectiveRates, slabsForCourier, gstPercent } from '../rates/repository';
 
 export interface RateInput {
@@ -21,9 +21,17 @@ export interface RateResult {
   /** Platform margin: what the seller pays minus the base (cost) rate. */
   marginApplied: number;
   totalFreight: number;
-  /** GST percentage applied (from global_settings). */
+  /** GST percentage the inclusive rate already carries (from global_settings). */
   gstPct: number;
-  /** Final amount deducted from the seller wallet (freight + COD + GST). */
+  /** The tax sitting inside `totalFreight` — reported on the invoice, never added. */
+  gstAmount: number;
+  /** `totalFreight` minus the tax it already contains. */
+  taxableValue: number;
+  /**
+   * Final amount deducted from the seller wallet. Rates are entered GST-inclusive,
+   * so this equals `totalFreight` — the field is kept because the wallet debit,
+   * refunds and `orders.total_freight_with_gst` are all wired to it.
+   */
   totalFreightWithGst: number;
   /** Which slab priced this shipment, and where the rate came from. */
   slabKg: number;
@@ -59,8 +67,12 @@ export async function calculateRate(input: RateInput): Promise<RateResult | null
   const baseQuote = quoteFromSlabs(baseSlabs, input.weightKg);
   const marginApplied = baseQuote ? round2(quote.freight - baseQuote.freight) : 0;
 
+  // Rates are configured GST-INCLUSIVE: what Super Admin types is what the
+  // seller is shown and what leaves their wallet. Nothing is added on top —
+  // the tax is only split back out so invoices can report it.
   const gst = await gstPercent();
-  const freightBeforeGst = round2(quote.freight + codCharge);
+  const payable = round2(quote.freight + codCharge);
+  const { taxable, tax } = splitGst(payable, gst);
 
   return {
     courierId: courier.id,
@@ -69,9 +81,11 @@ export async function calculateRate(input: RateInput): Promise<RateResult | null
     baseFreight: quote.freight,
     codCharge,
     marginApplied,
-    totalFreight: freightBeforeGst,
+    totalFreight: payable,
     gstPct: gst,
-    totalFreightWithGst: Math.ceil(withGst(freightBeforeGst, gst)),
+    gstAmount: tax,
+    taxableValue: taxable,
+    totalFreightWithGst: payable,
     slabKg: quote.slabKg,
     rateSource: source,
   };

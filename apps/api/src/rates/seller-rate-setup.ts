@@ -70,11 +70,20 @@ sellerRateSetupRouter.get(
           slabsForCourier('global', c.id),
           sellerSlabs(sellerId, c.id),
         ]);
+        // Until Super Admin has published BOTH a base rate (the floor) and a
+        // global rate (the default sell price), there is nothing to price this
+        // courier against — the modal lists it but keeps the toggle locked off.
+        const canEnable = base.length > 0 && global.length > 0;
         return {
           courier_id: c.id,
           courier_name: c.name,
           courier_code: c.code,
-          is_enabled: c.is_enabled === true,
+          is_enabled: c.is_enabled === true && canEnable,
+          can_enable: canEnable,
+          missing_tiers: [
+            ...(base.length ? [] : ['base']),
+            ...(global.length ? [] : ['global']),
+          ],
           base: toTier(base),
           global: toTier(global),
           seller: toTier(own),
@@ -137,12 +146,28 @@ sellerRateSetupRouter.post(
         seen.add(s.weightSlabKg);
       }
 
-      const baseSlabs = await slabsForCourier('base', c.courierId);
-      if (!baseSlabs.length) continue;
-
       const courierName =
         (await queryOne<{ name: string }>(`SELECT name FROM couriers WHERE id = $1`, [c.courierId]))
           ?.name ?? 'Courier';
+
+      // A courier can only be granted once Super Admin has published both tiers.
+      // Without a base rate there is no floor to validate against, so the old
+      // `continue` here let a sales exec save any price at all — including below
+      // cost. Without a global rate there is no default to prefill from.
+      const [baseSlabs, globalSlabs] = await Promise.all([
+        slabsForCourier('base', c.courierId),
+        slabsForCourier('global', c.courierId),
+      ]);
+      const missing = [
+        ...(baseSlabs.length ? [] : ['base rate']),
+        ...(globalSlabs.length ? [] : ['global rate']),
+      ];
+      if (missing.length) {
+        throw new ApiError(
+          422,
+          `${courierName} cannot be enabled yet — Super Admin has not set its ${missing.join(' and ')}.`,
+        );
+      }
 
       for (const s of c.slabs) {
         const floor = quoteFromSlabs(baseSlabs, s.weightSlabKg);

@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import { query, queryOne } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 import { env } from '../config/env';
+import { splitGst } from '../rates/pricing';
+import { gstPercent } from '../rates/repository';
 
 export const walletRouter = Router();
 walletRouter.use(requireAuth, requireRole('seller'));
@@ -25,7 +27,7 @@ walletRouter.get(
   '/metrics',
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
-    const wallet = await queryOne<{ id: string; credit_outstanding: string }>(`SELECT id, credit_outstanding FROM wallets WHERE seller_id = $1`, [sellerId]);
+    const wallet = await queryOne<{ id: string }>(`SELECT id FROM wallets WHERE seller_id = $1`, [sellerId]);
     if (!wallet) throw new ApiError(404, 'Wallet not found');
 
     // 1. Withdrawn Till Date (sum of all debit/withdrawal transactions)
@@ -50,7 +52,6 @@ walletRouter.get(
       metrics: {
         withdrawnTillDate: withdrawn,
         sevenDaysAvgPayments: sevenDaysAvg,
-        outstanding: parseFloat(wallet.credit_outstanding || '0'),
       },
     });
   }),
@@ -157,12 +158,19 @@ walletRouter.get(
     const waTotal = parseFloat(whatsappRes?.total || '0');
     const waCount = parseInt(whatsappRes?.count || '0', 10);
 
-    const taxableValue = shippingTotal + ndrTotal + waTotal;
-    const cgst = taxableValue * 0.09;
-    const sgst = taxableValue * 0.09;
-    const rawTotal = taxableValue + cgst + sgst;
-    const total = Math.round(rawTotal);
-    const roundOff = total - rawTotal;
+    // Every wallet debit is already GST-inclusive — rates are configured that
+    // way, so the amounts summed above are gross. The tax is extracted back out
+    // rather than added: adding 9%+9% on top here charged the seller GST twice.
+    const gstPct = await gstPercent();
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const gross = shippingTotal + ndrTotal + waTotal;
+    const { taxable: taxableValue, tax: gstTotal } = splitGst(gross, gstPct);
+    const cgst = round2(gstTotal / 2);
+    const sgst = round2(gstTotal - cgst);
+    const total = Math.round(gross);
+    const roundOff = round2(total - gross);
+    /** Per-line split of an inclusive amount, for the invoice rows. */
+    const line = (amount: number) => splitGst(amount, gstPct);
 
     const shortSellerId = sellerId.replace(/-/g, '').substring(0, 4).toUpperCase();
     const invoiceNo = `MZP/${year.substring(2)}-${(parseInt(year.substring(2)) + 1)}/${mm}${shortSellerId}`;
@@ -185,35 +193,36 @@ walletRouter.get(
           subtitle: `${shippingCount} shipments`,
           hsn: '996812',
           qty: shippingCount,
-          rate: shippingCount > 0 ? (shippingTotal / shippingCount).toFixed(2) : '0.00',
-          taxableVal: shippingTotal,
-          cgst: shippingTotal * 0.09,
-          sgst: shippingTotal * 0.09,
-          amount: shippingTotal * 1.18,
+          rate: shippingCount > 0 ? (line(shippingTotal).taxable / shippingCount).toFixed(2) : '0.00',
+          taxableVal: line(shippingTotal).taxable,
+          cgst: round2(line(shippingTotal).tax / 2),
+          sgst: round2(line(shippingTotal).tax - round2(line(shippingTotal).tax / 2)),
+          amount: shippingTotal,
         },
         {
           description: 'NDR Charges',
           subtitle: `Non-delivery report handling - ${ndrCount} attempts`,
           hsn: '996812',
           qty: ndrCount,
-          rate: ndrCount > 0 ? (ndrTotal / ndrCount).toFixed(2) : '0.00',
-          taxableVal: ndrTotal,
-          cgst: ndrTotal * 0.09,
-          sgst: ndrTotal * 0.09,
-          amount: ndrTotal * 1.18,
+          rate: ndrCount > 0 ? (line(ndrTotal).taxable / ndrCount).toFixed(2) : '0.00',
+          taxableVal: line(ndrTotal).taxable,
+          cgst: round2(line(ndrTotal).tax / 2),
+          sgst: round2(line(ndrTotal).tax - round2(line(ndrTotal).tax / 2)),
+          amount: ndrTotal,
         },
         {
           description: 'WhatsApp/SMS Charges',
           subtitle: `Order notifications - ${waCount}`,
           hsn: '998439',
           qty: waCount,
-          rate: waCount > 0 ? (waTotal / waCount).toFixed(2) : '0.00',
-          taxableVal: waTotal,
-          cgst: waTotal * 0.09,
-          sgst: waTotal * 0.09,
-          amount: waTotal * 1.18,
+          rate: waCount > 0 ? (line(waTotal).taxable / waCount).toFixed(2) : '0.00',
+          taxableVal: line(waTotal).taxable,
+          cgst: round2(line(waTotal).tax / 2),
+          sgst: round2(line(waTotal).tax - round2(line(waTotal).tax / 2)),
+          amount: waTotal,
         }
       ].filter(item => item.qty > 0 || item.taxableVal > 0),
+      gstPercent: gstPct,
       summary: {
         subtotal: taxableValue,
         discount: 0,

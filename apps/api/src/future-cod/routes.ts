@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
+import { creditWallet } from '../wallet/ledger';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 
 // ── FUTURE COD (/api/v1/future-cod) ───────────────────────────
@@ -114,14 +115,11 @@ adminFutureCodRouter.patch('/:id/review', ah(async (req: AuthedRequest, res) => 
       [approvedAmt, feeAmt, netAmt, dto.adminNotes || null, req.user!.sub, req.params.id],
     );
     // Credit wallet
-    const w = (await client.query(`SELECT id,balance FROM wallets WHERE seller_id=$1`, [fcr.seller_id])).rows[0];
-    if (!w) throw new ApiError(500, 'Wallet not found');
-    const before = parseFloat(w.balance), after = before + netAmt;
-    await client.query(`UPDATE wallets SET balance=$1 WHERE id=$2`, [after, w.id]);
-    await client.query(
-      `INSERT INTO wallet_transactions (wallet_id,type,amount,balance_before,balance_after,description) VALUES ($1,'credit',$2,$3,$4,$5)`,
-      [w.id, netAmt, before, after, `Future COD advance — ₹${approvedAmt.toFixed(2)} requested, ₹${feeAmt.toFixed(2)} fee, ₹${netAmt.toFixed(2)} credited`],
-    );
+    await creditWallet(client, fcr.seller_id, {
+      amount: netAmt,
+      type: 'credit',
+      description: `Future COD advance — ₹${approvedAmt.toFixed(2)} requested, ₹${feeAmt.toFixed(2)} fee, ₹${netAmt.toFixed(2)} credited`,
+    });
     await client.query(`UPDATE future_cod_requests SET status='disbursed', disbursed_at=NOW() WHERE id=$1`, [req.params.id]);
   });
 
