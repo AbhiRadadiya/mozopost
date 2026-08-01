@@ -161,10 +161,13 @@ export class XpressbeesProvider implements CourierProvider {
   async createShipment(order: UnifiedOrderData): Promise<ShipmentResponse> {
     try {
       const isCod = order.payment_mode === 'COD';
+      const isReverse = (order as any).is_reverse === true;
+
       const payload = {
         order_number: order.order_id,
         payment_type: isCod ? 'cod' : 'prepaid',
         order_amount: order.total_value,
+        order_type: isReverse ? 'reverse' : 'forward',
         // COD collectable must be 0 for prepaid, ≤ order amount for COD
         collectable_amount: isCod ? order.cod_amount : 0,
         package_weight: order.dimensions.weight, // grams

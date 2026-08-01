@@ -93,6 +93,13 @@ warehousesRouter.post('/', ah(async (req: AuthedRequest, res) => {
 // PATCH Warehouse
 // ─────────────────────────────────────────────────────────────────
 const UpdateWarehouseSchema = z.object({
+  name: z.string().min(1).optional(),
+  contact_name: z.string().optional(),
+  contact_phone: z.string().optional(),
+  address_line1: z.string().min(1).optional(),
+  city: z.string().min(1).optional(),
+  state: z.string().min(1).optional(),
+  pincode: z.string().min(1).optional(),
   is_default: z.boolean().optional(),
 });
 
@@ -104,6 +111,41 @@ warehousesRouter.patch('/:id', ah(async (req: AuthedRequest, res) => {
   if (dto.is_default) {
     await query(`UPDATE warehouses SET is_default = false WHERE seller_id = $1`, [sellerId]);
     await query(`UPDATE warehouses SET is_default = true WHERE id = $1 AND seller_id = $2`, [warehouseId, sellerId]);
+  }
+
+  const updates: string[] = [];
+  const values: any[] = [];
+  let paramIdx = 1;
+
+  if (dto.name !== undefined) { updates.push(`name = $${paramIdx++}`); values.push(dto.name); }
+  if (dto.contact_name !== undefined) { updates.push(`contact_name = $${paramIdx++}`); values.push(dto.contact_name || null); }
+  if (dto.contact_phone !== undefined) { updates.push(`contact_phone = $${paramIdx++}`); values.push(dto.contact_phone || null); }
+  if (dto.address_line1 !== undefined) { updates.push(`address_line1 = $${paramIdx++}`); values.push(dto.address_line1); }
+  if (dto.city !== undefined) { updates.push(`city = $${paramIdx++}`); values.push(dto.city); }
+  if (dto.state !== undefined) { updates.push(`state = $${paramIdx++}`); values.push(dto.state); }
+  if (dto.pincode !== undefined) { updates.push(`pincode = $${paramIdx++}`); values.push(dto.pincode); }
+
+  if (updates.length > 0) {
+    values.push(warehouseId);
+    values.push(sellerId);
+    const queryStr = `UPDATE warehouses SET ${updates.join(', ')} WHERE id = $${paramIdx++} AND seller_id = $${paramIdx}`;
+    await query(queryStr, values);
+    
+    // Broadcast the updated warehouse to couriers
+    const row = await queryOne(`SELECT * FROM warehouses WHERE id = $1`, [warehouseId]);
+    if (row) {
+      const seller = await queryOne<{ business_name: string }>(`SELECT business_name FROM sellers WHERE id = $1`, [sellerId]);
+      const sellerName = seller?.business_name || 'Seller Warehouse';
+      CourierFactory.syncWarehouseToAll(row.id, {
+        name: row.name,
+        phone: row.contact_phone || '',
+        address_line1: row.address_line1,
+        city: row.city,
+        state: row.state,
+        pincode: row.pincode,
+        country: 'India'
+      }, sellerName).catch(err => console.error('[WAREHOUSE SYNC ERROR] Failed to broadcast warehouse update:', err));
+    }
   }
 
   res.json({ message: 'Warehouse updated' });

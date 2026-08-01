@@ -190,16 +190,6 @@ adminRouter.post(
 
     // Log this impersonation event for Master Admin auditing
     await query(`
-      CREATE TABLE IF NOT EXISTS admin_impersonation_logs (
-        id SERIAL PRIMARY KEY,
-        admin_email VARCHAR(255) NOT NULL,
-        admin_user_id UUID NOT NULL,
-        seller_id UUID NOT NULL,
-        created_at TIMESTAMP DEFAULT NOW()
-      )
-    `);
-    
-    await query(`
       INSERT INTO admin_impersonation_logs (admin_email, admin_user_id, seller_id)
       VALUES ($1, $2, $3)
     `, [req.user!.email, req.user!.sub, sellerId]);
@@ -350,6 +340,23 @@ adminRouter.post(
 
     res.json({ message: 'Wallet adjusted' });
   }),
+);
+
+adminRouter.get(
+  '/wallet-transactions/:sellerId',
+  ah(async (req, res) => {
+    const rows = await query(
+      `SELECT wt.*, s.business_name 
+       FROM wallet_transactions wt
+       JOIN wallets w ON w.id = wt.wallet_id
+       JOIN sellers s ON s.id = w.seller_id
+       WHERE s.id = $1
+       ORDER BY wt.created_at DESC
+       LIMIT 500`,
+      [req.params.sellerId]
+    );
+    res.json({ transactions: rows });
+  })
 );
 
 // Margins are gone — platform margin is now implicit (global_rates − base_rates).

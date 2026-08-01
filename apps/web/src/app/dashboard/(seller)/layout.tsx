@@ -41,6 +41,11 @@ const NAV_GROUPS = [
         label: "Pickups",
         icon: "M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z",
       },
+      {
+        href: "/dashboard/returns",
+        label: "Returns",
+        icon: "M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6",
+      },
     ],
   },
   {

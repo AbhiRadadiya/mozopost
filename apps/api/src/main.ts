@@ -31,6 +31,7 @@ import { shopifyAppRouter } from './shopify-app/routes';
 import { paymentsRouter } from './payments/routes';
 import { adminRatesRouter, sellerRatesRouter, superAdminRatesRouter } from './rates/routes';
 import { sellerRateSetupRouter } from './rates/seller-rate-setup';
+import { returnsRouter } from './returns/routes';
 import { pool } from './db/pool';
 import path from 'path';
 
@@ -91,6 +92,7 @@ app.use('/api/v1/upload',                  uploadRouter);
 app.use('/api/v1/shopify-app',             shopifyAppRouter);
 app.use('/api/v1/payments',                paymentsRouter);
 app.use('/api/v1/rates',                   sellerRatesRouter);
+app.use('/api/v1/returns',                 returnsRouter);
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 // ── Shared ────────────────────────────────────────────────────
