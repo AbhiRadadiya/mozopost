@@ -2,7 +2,7 @@ import { query, queryOne, withTransaction } from '../db/pool';
 import { autoAllocateCourier } from './rating';
 import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
-import { debitWallet, creditWallet, InsufficientBalanceError } from '../wallet/ledger';
+import { debitWalletOrCredit, refundWalletOrCredit, InsufficientBalanceError } from '../wallet/ledger';
 
 
 /** Why an order did not ship — lets the UI branch without parsing messages. */
@@ -172,21 +172,28 @@ export async function processBulkBook(
         continue;
       }
 
-      // ── Deduct wallet and assign courier ─────────────────────────────────
-      // Prepaid only: the wallet balance is the whole spending power. The check
-      // and the debit happen together, inside one transaction, against a LOCKED
-      // wallet row — see wallet/ledger.ts. Reading the balance first and
-      // deducting afterwards let two overlapping runs both spend the same money.
+      // ── Deduct wallet (+ credit facility if any) and assign courier ───────
+      // The wallet balance is spent first; once it runs out, a seller with an
+      // active credit facility draws on `credit_limit - credit_outstanding`
+      // instead of failing outright. The check and the debit happen together,
+      // inside one transaction, against LOCKED wallet + credit_facilities rows
+      // — see wallet/ledger.ts. Reading either balance first and deducting
+      // afterwards let two overlapping runs both spend the same money.
       const charge = rate.totalFreightWithGst;
+      // Remembers the wallet/credit split so a failed booking can be refunded
+      // to exactly where it came from.
+      let charged: { walletPortion: number; creditPortion: number } | null = null;
 
       try {
         await withTransaction(async (client) => {
-          await debitWallet(client, sellerId, {
+          const debited = await debitWalletOrCredit(client, sellerId, {
             amount: charge,
             type: 'debit',
             orderId: order.id,
             description: `Freight ₹${charge.toFixed(2)} (incl. ₹${rate.gstAmount.toFixed(2)} GST @ ${rate.gstPct}%) — Order ${order.mozopost_order_id}`,
+            creditDescription: `Freight on credit — Order ${order.mozopost_order_id}`,
           });
+          charged = { walletPortion: debited.walletPortion, creditPortion: debited.creditPortion };
 
           await client.query(
             `UPDATE orders SET courier_id=$1, auto_allocated=true,
@@ -252,9 +259,12 @@ export async function processBulkBook(
             `UPDATE orders SET status = 'unprocessed', courier_id = NULL, gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
             [order.id]
           );
-          await creditWallet(client, sellerId, {
-            amount: charge,
-            type: 'refund',
+          // Reverse exactly what was charged — cash back to the wallet, the
+          // matching share off the credit facility, never a blanket refund
+          // that could hand back more wallet cash than the order actually took.
+          await refundWalletOrCredit(client, sellerId, {
+            walletPortion: charged?.walletPortion ?? charge,
+            creditPortion: charged?.creditPortion ?? 0,
             orderId: order.id,
             description: `Refund: booking failed for ${order.mozopost_order_id}`,
           });

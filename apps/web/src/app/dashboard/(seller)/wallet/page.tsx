@@ -16,11 +16,29 @@ interface Txn {
   created_at: string;
 }
 
+/**
+ * No `billingCycle` field — a credit facility settles on the seller's own
+ * Payment / Settlement Cycle, not a separate cycle of its own. Matches the
+ * `/credit` response shape from `apps/api/src/credit/routes.ts`.
+ */
+interface CreditInfo {
+  hasCreditFacility: boolean;
+  wallet: { balance: number; creditOutstanding?: number };
+  creditFacility: {
+    creditLimit: number;
+    availableCredit: number;
+    utilizationPct: number;
+    status: string;
+    riskBand: string;
+  } | null;
+}
+
 const RAZORPAY_KEY = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
 
 export default function WalletPage() {
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const [balance, setBalance] = useState<number | null>(null);
+  const [credit, setCredit] = useState<CreditInfo | null>(null);
   const [txns, setTxns] = useState<Txn[]>([]);
   const [metrics, setMetrics] = useState<any>(null);
   const [amount, setAmount] = useState("1000");
@@ -54,13 +72,15 @@ export default function WalletPage() {
       if (search) qs.append("search", search);
       if (date) qs.append("date", date);
 
-      const [walletRes, txnRes, metricsRes] = await Promise.all([
+      const [walletRes, txnRes, creditRes, metricsRes] = await Promise.all([
         api.get("/wallet"),
         api.get(`/wallet/transactions?${qs.toString()}`),
+        api.get("/credit").catch(() => ({ data: null })),
         api.get("/wallet/metrics").catch(() => ({ data: { metrics: null } })),
       ]);
       setBalance(parseFloat(walletRes.data.wallet.balance));
       setTxns(txnRes.data.transactions);
+      if (creditRes.data) setCredit(creditRes.data);
       if (metricsRes.data?.metrics) setMetrics(metricsRes.data.metrics);
       setSelectedTxns(new Set()); // Clear selection on reload
     } catch (err) {
@@ -262,6 +282,101 @@ export default function WalletPage() {
         </div>
       </div>
 
+      {/* Credit facility panel */}
+      {credit?.hasCreditFacility && credit.creditFacility && (
+        <div
+          className={`mb-6 p-5 rounded-xl border shadow-sm ${
+            credit.creditFacility.riskBand === "exhausted"
+              ? "bg-[#F1E2D8] border-[#DDBBA8]"
+              : credit.creditFacility.riskBand === "near_limit"
+                ? "bg-[#FFF8EC] border-[#E2D4B8]"
+                : "bg-white border-[#EADFC8]"
+          }`}
+        >
+          <div className="flex items-center justify-between mb-4">
+            <div className="font-bold text-[#2F3A22] flex items-center gap-2 text-sm">
+              💳 Postpaid Credit Facility
+            </div>
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold font-mono-nb border ${
+                credit.creditFacility.riskBand === "exhausted"
+                  ? "bg-[#F1E2D8] text-[#B4623F] border-[#DDBBA8]"
+                  : credit.creditFacility.riskBand === "near_limit"
+                    ? "bg-[#FFF8EC] text-[#A9842E] border-[#E2D4B8]"
+                    : "bg-[#EDF0E4] text-[#546B41] border-[#CBD7B5]"
+              }`}
+            >
+              {credit.creditFacility.riskBand === "exhausted"
+                ? "Credit Exhausted"
+                : credit.creditFacility.riskBand === "near_limit"
+                  ? "Near Limit"
+                  : "Active"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+            <div className="bg-[#FFF8EC]/50 p-3.5 rounded-lg border border-[#E2D4B8]">
+              <div className="text-[10px] font-bold text-[#8A9270] uppercase tracking-wider mb-1">
+                Credit Limit
+              </div>
+              <div className="text-base font-bold text-[#2F3A22] font-mono-nb">
+                ₹{credit.creditFacility.creditLimit.toLocaleString("en-IN")}
+              </div>
+            </div>
+            <div className="bg-[#FFF8EC]/50 p-3.5 rounded-lg border border-[#E2D4B8]">
+              <div className="text-[10px] font-bold text-[#8A9270] uppercase tracking-wider mb-1">
+                Used Credit
+              </div>
+              <div className="text-base font-bold text-[#B4623F] font-mono-nb">
+                ₹{(credit.wallet.creditOutstanding ?? 0).toLocaleString("en-IN")}
+              </div>
+            </div>
+            <div className="bg-[#FFF8EC]/50 p-3.5 rounded-lg border border-[#E2D4B8]">
+              <div className="text-[10px] font-bold text-[#8A9270] uppercase tracking-wider mb-1">
+                Available Credit
+              </div>
+              <div className="text-base font-bold text-[#546B41] font-mono-nb">
+                ₹{credit.creditFacility.availableCredit.toLocaleString("en-IN")}
+              </div>
+            </div>
+            <div className="bg-[#FFF8EC]/50 p-3.5 rounded-lg border border-[#E2D4B8]">
+              <div className="text-[10px] font-bold text-[#8A9270] uppercase tracking-wider mb-1">
+                Status
+              </div>
+              <div className="text-base font-bold text-[#2F3A22] capitalize">
+                {credit.creditFacility.status}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-xs font-semibold text-[#475569] mb-2">
+              <span>Credit Utilization</span>
+              <span>{credit.creditFacility.utilizationPct.toFixed(1)}%</span>
+            </div>
+            <div className="h-2.5 bg-[#E5E8EF] rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all rounded-full ${credit.creditFacility.riskBand === "exhausted" ? "bg-[#EF4444]" : credit.creditFacility.riskBand === "near_limit" ? "bg-[#F59E0B]" : "bg-[#10B981]"}`}
+                style={{
+                  width: `${Math.min(100, credit.creditFacility.utilizationPct)}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {credit.creditFacility.riskBand === "exhausted" && (
+            <div className="mt-4 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#991B1B]">
+              Credit limit exhausted. New orders blocked. Please recharge your
+              wallet.
+            </div>
+          )}
+          {credit.creditFacility.riskBand === "near_limit" && (
+            <div className="mt-4 p-3 rounded-xl bg-[#FFFBEB] border border-[#FEF08A] text-xs font-medium text-[#92400E]">
+              Credit limit near exhaustion. Recharge soon to avoid order blocks.
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-lg font-bold text-[#2F3A22]">Transactions</h2>

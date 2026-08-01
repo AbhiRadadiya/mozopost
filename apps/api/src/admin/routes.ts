@@ -64,7 +64,7 @@ adminRouter.get(
   ah(async (req, res) => {
     const rows = await query(
       `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle,
-              s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode,
+              s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode, s.credit_limit,
               u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
               w.balance as wallet_balance,
               (SELECT COUNT(*) FROM orders o WHERE o.seller_id = s.id) as order_count,
@@ -240,6 +240,7 @@ const kycSchema = z.object({
     z.union([z.enum(PAYMENT_CYCLES), z.null()]).optional(),
   ),
   billingMode: z.enum(BILLING_MODES).optional(),
+  creditLimit: z.coerce.number().min(0).optional(),
   isPrime: z.boolean().optional(),
   accountManagerId: z.string().uuid().nullable().optional(),
   salesManagerId: z.string().uuid().nullable().optional(),
@@ -279,21 +280,39 @@ adminRouter.patch(
            -- NULL on purpose, which is how a seller goes back to inheriting.
            payment_cycle      = CASE WHEN $1::boolean THEN $2 ELSE payment_cycle END,
            billing_mode       = COALESCE($3, billing_mode),
-           is_prime           = COALESCE($4, is_prime),
-           account_manager_id = $5,
-           sales_manager_id   = $6,
+           credit_limit       = COALESCE($4, credit_limit),
+           is_prime           = COALESCE($5, is_prime),
+           account_manager_id = $6,
+           sales_manager_id   = $7,
            updated_at         = NOW()
-         WHERE id = $7`,
+         WHERE id = $8`,
         [
           cycleProvided,
           dto.paymentCycle ?? null,
           dto.billingMode ?? null,
+          dto.creditLimit ?? null,
           dto.isPrime ?? null,
           dto.accountManagerId ?? null,
           dto.salesManagerId ?? null,
           sellerId,
         ],
       );
+
+      // The booking engine reads credit from `credit_facilities`, not
+      // `sellers.credit_limit` — keep the two in sync so a limit set during
+      // onboarding actually lets the seller draw on credit. No billing_cycle
+      // here: a credit facility settles on the seller's own payment_cycle.
+      if (dto.creditLimit !== undefined) {
+        await client.query(
+          `INSERT INTO credit_facilities (seller_id, credit_limit, status, assigned_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (seller_id) DO UPDATE
+             SET credit_limit = EXCLUDED.credit_limit,
+                 status       = EXCLUDED.status,
+                 updated_at   = NOW()`,
+          [sellerId, dto.creditLimit, dto.creditLimit > 0 ? 'active' : 'removed', req.user!.sub],
+        );
+      }
 
       // A verified seller must have a wallet, otherwise booking fails later.
       await client.query(

@@ -21,7 +21,12 @@ DO $$ BEGIN CREATE TYPE cod_settlement_status AS ENUM ('pending','processing','s
 DO $$ BEGIN CREATE TYPE courier_status AS ENUM ('active','inactive','testing','error'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_status AS ENUM ('open','in_progress','escalated','closed'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_priority AS ENUM ('low','medium','high','critical'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE TYPE payment_cycle AS ENUM ('D1','D2','D3','D4','D5','D6','D7','weekly','custom'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- No `payment_cycle` enum type here on purpose — see migration 028. It used to
+-- exist only for `cod_remittances.payment_cycle`, and pre-creating it here (in
+-- a fresh install applied by one role, e.g. a superuser bootstrap) before
+-- `migrate.js` runs as a different role caused later `ALTER TYPE` migrations to
+-- fail with "must be owner of type". Both `sellers.payment_cycle` and
+-- `cod_remittances.payment_cycle` are plain VARCHAR.
 
 -- ── TENANTS ────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS tenants (
@@ -387,7 +392,7 @@ CREATE TABLE IF NOT EXISTS cod_remittances (
   total_orders INT DEFAULT 0,
   total_cod_amount DECIMAL(15,2) DEFAULT 0,
   net_amount DECIMAL(15,2) DEFAULT 0,
-  payment_cycle payment_cycle DEFAULT 'D2',
+  payment_cycle VARCHAR(20) DEFAULT 'D2',
   due_date DATE,
   status cod_settlement_status DEFAULT 'pending',
   settled_at TIMESTAMPTZ,
