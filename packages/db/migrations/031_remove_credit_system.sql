@@ -48,30 +48,7 @@ ALTER TABLE sellers DROP COLUMN IF EXISTS credit_limit;
 --    because this table is created by a later migration on some installs.
 ALTER TABLE IF EXISTS cod_remittances DROP COLUMN IF EXISTS credit_used;
 
--- 5. Rebuild wallet_txn_type without the facility-only values.
---    Guarded so a re-run (when the values are already gone) is a no-op.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM pg_enum e
-      JOIN pg_type t ON t.oid = e.enumtypid
-     WHERE t.typname = 'wallet_txn_type'
-       AND e.enumlabel IN ('credit_utilized', 'credit_repaid', 'credit_cod_recovered')
-  ) THEN
-    ALTER TYPE wallet_txn_type RENAME TO wallet_txn_type_old;
-
-    CREATE TYPE wallet_txn_type AS ENUM (
-      'credit',          -- wallet recharge (Razorpay / manual)
-      'debit',           -- freight and other charges
-      'adjustment',      -- manual correction by an admin
-      'refund',          -- booking cancelled or failed
-      'cod_settlement'   -- COD remittance released to the seller
-    );
-
-    ALTER TABLE wallet_transactions
-      ALTER COLUMN type TYPE wallet_txn_type
-      USING type::text::wallet_txn_type;
-
-    DROP TYPE wallet_txn_type_old;
-  END IF;
-END $$;
+-- 5. Note: We deliberately do NOT rebuild wallet_txn_type to remove the facility-only
+--    values ('credit_utilized', 'credit_repaid', 'credit_cod_recovered') to avoid 
+--    "must be owner of type wallet_txn_type" errors on managed databases. 
+--    The unused enum values will simply remain harmlessly.

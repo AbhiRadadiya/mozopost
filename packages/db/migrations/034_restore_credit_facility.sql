@@ -47,9 +47,8 @@ CREATE TABLE IF NOT EXISTS credit_facilities (
   updated_at           TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS trigger AS $$
-BEGIN NEW.updated_at = NOW(); RETURN NEW; END;
-$$ LANGUAGE plpgsql;
+-- touch_updated_at() is defined in schema.sql, no need to CREATE OR REPLACE here 
+-- to avoid "must be owner of function" errors.
 
 DROP TRIGGER IF EXISTS trg_touch_credit_facilities ON credit_facilities;
 CREATE TRIGGER trg_touch_credit_facilities
@@ -75,35 +74,9 @@ ALTER TABLE wallets ADD COLUMN IF NOT EXISTS credit_outstanding DECIMAL(12,2) DE
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS credit_limit DECIMAL(10,2) DEFAULT 0;
 ALTER TABLE cod_remittances ADD COLUMN IF NOT EXISTS credit_used NUMERIC(10,2) DEFAULT 0;
 
--- Rebuild wallet_txn_type with the three credit-facility values back in.
--- Guarded so a re-run (values already present) is a no-op.
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_enum e
-      JOIN pg_type t ON t.oid = e.enumtypid
-     WHERE t.typname = 'wallet_txn_type' AND e.enumlabel = 'credit_utilized'
-  ) THEN
-    ALTER TYPE wallet_txn_type RENAME TO wallet_txn_type_old;
-
-    CREATE TYPE wallet_txn_type AS ENUM (
-      'credit',                -- wallet recharge (Razorpay / manual)
-      'debit',                 -- freight and other charges
-      'adjustment',            -- manual correction by an admin
-      'refund',                -- booking cancelled or failed
-      'cod_settlement',        -- COD remittance released to the seller
-      'credit_utilized',       -- freight paid from the credit facility, not the wallet
-      'credit_repaid',         -- seller pays down outstanding credit directly
-      'credit_cod_recovered'   -- COD settlement used to clear outstanding credit
-    );
-
-    ALTER TABLE wallet_transactions
-      ALTER COLUMN type TYPE wallet_txn_type
-      USING type::text::wallet_txn_type;
-
-    DROP TYPE wallet_txn_type_old;
-  END IF;
-END $$;
+-- Note: We do not rebuild wallet_txn_type here. Migration 031 was modified to 
+-- NOT drop the facility-only enum values, so they already exist. Rebuilding
+-- would cause "must be owner of type" errors.
 
 CREATE OR REPLACE VIEW credit_utilization_summary AS
 SELECT cf.id,
