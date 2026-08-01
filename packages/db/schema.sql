@@ -13,7 +13,14 @@ DO $$ BEGIN CREATE TYPE user_status AS ENUM ('active','suspended','pending_kyc',
 DO $$ BEGIN CREATE TYPE kyc_status AS ENUM ('pending','submitted','verified','rejected'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE order_status AS ENUM ('unprocessed','booked','picked','in_transit','out_for_delivery','delivered','rto_initiated','rto_in_transit','rto_delivered','cancelled','failed','lost'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE payment_mode AS ENUM ('prepaid','cod'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE TYPE wallet_txn_type AS ENUM ('credit','debit','adjustment','refund','cod_settlement'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- The three credit-facility values are created here rather than being bolted on
+-- by migration 002's `ALTER TYPE ... ADD VALUE`. That ALTER needs the caller to
+-- OWN the type, and 002 swallows the failure (`EXCEPTION WHEN others`), so on a
+-- fresh install applied by one role and migrated by another the values were
+-- silently never added — and the first credit-funded booking then died at
+-- runtime with "invalid input value for enum wallet_txn_type: credit_utilized".
+-- Creating them up front makes 002's ALTER a no-op on every install.
+DO $$ BEGIN CREATE TYPE wallet_txn_type AS ENUM ('credit','debit','adjustment','refund','cod_settlement','credit_utilized','credit_repaid','credit_cod_recovered'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ndr_reason AS ENUM ('customer_not_available','wrong_address','refused_delivery','premises_closed','out_of_delivery_area','fake_attempt','other'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ndr_action AS ENUM ('reattempt','update_address','hold','rto','customer_confirm'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE pickup_status AS ENUM ('scheduled','picked_up','failed','cancelled'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -49,6 +56,7 @@ CREATE TABLE IF NOT EXISTS users (
   role user_role NOT NULL DEFAULT 'seller',
   status user_status DEFAULT 'pending_kyc',
   kyc_status kyc_status DEFAULT 'pending',
+  kyc_rejection_reason TEXT,
   email_verified BOOLEAN DEFAULT false,
   last_login_at TIMESTAMPTZ,
   login_attempts INT DEFAULT 0,
