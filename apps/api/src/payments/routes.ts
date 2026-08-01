@@ -5,6 +5,7 @@ const Razorpay = require('razorpay');
 import { ah, requireAuth, ApiError, AuthedRequest } from '../middleware';
 import { query, queryOne, withTransaction } from '../db/pool';
 import { env } from '../config/env';
+import { creditWalletOnce } from '../wallet/ledger';
 
 export const paymentsRouter = Router();
 
@@ -35,51 +36,29 @@ async function creditWallet(params: {
   const { sellerId, amountRupees, razorpayOrderId, razorpayPaymentId, description } = params;
 
   await withTransaction(async (client) => {
-    // 1. Fetch the wallet row (or create it if missing)
-    let wallet = await client.query<{ id: string; balance: string }>(
-      `SELECT id, balance FROM wallets WHERE seller_id = $1`,
+    // A seller can reach here before a wallet row exists (first ever recharge).
+    await client.query(
+      `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0) ON CONFLICT (seller_id) DO NOTHING`,
       [sellerId]
     );
 
-    if (wallet.rowCount === 0) {
-      // Auto-create wallet if it doesn't exist yet
-      const created = await client.query<{ id: string; balance: string }>(
-        `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0) RETURNING id, balance`,
-        [sellerId]
-      );
-      wallet = created;
-    }
+    // `creditWalletOnce` locks the wallet row BEFORE checking whether this
+    // payment id was already applied. Without the lock, /verify and the webhook
+    // firing together for the same payment both saw "not yet credited" and both
+    // credited it. A UNIQUE index on payment_gateway_txn_id backs this up.
+    const res = await creditWalletOnce(client, sellerId, {
+      amount: amountRupees,
+      type: 'credit',
+      description,
+      gatewayTxnId: razorpayPaymentId,
+    });
 
-    const walletId   = wallet.rows[0].id;
-    const balBefore  = parseFloat(wallet.rows[0].balance);
-    const balAfter   = balBefore + amountRupees;
-
-    // 2. Check idempotency — skip if this Razorpay payment was already credited
-    const existing = await client.query(
-      `SELECT id FROM wallet_transactions WHERE payment_gateway_txn_id = $1`,
-      [razorpayPaymentId]
-    );
-    if ((existing.rowCount ?? 0) > 0) {
+    if (res.duplicate) {
       console.log(`[Wallet] Payment ${razorpayPaymentId} already credited — skipping`);
-      return; // Already processed
+      return;
     }
-
-    // 3. Update wallet balance (rupees)
-    await client.query(
-      `UPDATE wallets SET balance = $1 WHERE id = $2`,
-      [balAfter, walletId]
-    );
-
-    // 4. Insert transaction log
-    await client.query(
-      `INSERT INTO wallet_transactions
-         (wallet_id, type, amount, balance_before, balance_after, description, payment_gateway_txn_id)
-       VALUES ($1, 'credit', $2, $3, $4, $5, $6)`,
-      [walletId, amountRupees, balBefore, balAfter, description, razorpayPaymentId]
-    );
-
     console.log(
-      `[Wallet] ✅ Credited ₹${amountRupees} to seller ${sellerId} | bal: ${balBefore} → ${balAfter} | txn: ${razorpayPaymentId}`
+      `[Wallet] ✅ Credited ₹${amountRupees} to seller ${sellerId} | bal: ${res.before} → ${res.after} | txn: ${razorpayPaymentId}`
     );
   });
 }

@@ -63,8 +63,19 @@ export default function ProfilePage() {
   const [bankAccountNumber, setBankAccountNumber] = useState("");
   const [bankIfsc, setBankIfsc] = useState("");
 
+  /** Read-only settlement terms resolved by the API (own cycle or platform default). */
+  const [settlement, setSettlement] = useState<{
+    payment_cycle_label: string;
+    is_platform_default: boolean;
+  } | null>(null);
+
   // TPL Priorities state
-  const [tplList, setTplList] = useState<{ id: string, name: string, is_enabled: boolean }[]>([]);
+  /**
+   * Couriers the Master Admin granted this seller, in the seller's own order.
+   * `is_available` is false when Super Admin has the courier down platform-wide —
+   * those stay listed but sort last and cannot be reordered.
+   */
+  const [tplList, setTplList] = useState<{ id: string, name: string, is_available: boolean }[]>([]);
   const [draggedItemIndex, setDraggedItemIndex] = useState<number | null>(null);
 
   // Warehouse Addresses state
@@ -91,8 +102,6 @@ export default function ProfilePage() {
   const [rateCards, setRateCards] = useState<CourierRateGroup[]>([]);
   const [rateCardLoaded, setRateCardLoaded] = useState(false);
   const [rateCardLoading, setRateCardLoading] = useState(false);
-  const [showGstRates, setShowGstRates] = useState(false);
-  const [gstPercent, setGstPercent] = useState(18);
 
   async function loadRateCards() {
     if (rateCardLoaded) { setShowRateCard(prev => !prev); return; }
@@ -100,7 +109,6 @@ export default function ProfilePage() {
     try {
       const { data } = await api.get('/rates/my-rates');
       setRateCards(data.rates || []);
-      if (typeof data.gstPercent === 'number') setGstPercent(data.gstPercent);
       setRateCardLoaded(true);
       setShowRateCard(true);
     } catch (err) {
@@ -137,6 +145,12 @@ export default function ProfilePage() {
           gst_address: data.profile.gst_address || "",
         });
       }
+      if (data?.settlement) {
+        setSettlement({
+          payment_cycle_label: data.settlement.payment_cycle_label,
+          is_platform_default: !!data.settlement.is_platform_default,
+        });
+      }
       if (data?.billing) {
         setBankAccountName(data.billing.bank_account_name || "");
         setBankAccountNumber(data.billing.bank_account_number || "");
@@ -144,7 +158,11 @@ export default function ProfilePage() {
       }
       if (data?.couriers && Array.isArray(data.couriers)) {
         setTplList(
-          data.couriers.map((c: any) => ({ id: c.id, name: c.name, is_enabled: c.is_enabled !== false }))
+          data.couriers.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            is_available: c.is_available !== false,
+          }))
         );
       }
       setAddresses(wRes.data.warehouses || []);
@@ -233,7 +251,7 @@ export default function ProfilePage() {
     setError("");
     setSaved(false);
     try {
-      const priorities = tplList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1, is_enabled: c.is_enabled }));
+      const priorities = tplList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
       await api.patch("/settings/couriers", { priorities });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -284,37 +302,26 @@ export default function ProfilePage() {
     }
   }
 
-  // TPL Swapping & Reordering Functions
-  async function autoSaveTpl(newList: { id: string; name: string; is_enabled: boolean }[]) {
+  /** Couriers that are down cannot be reordered and keep their stored priority. */
+  const liveTplCount = tplList.filter((t) => t.is_available).length;
+
+  // Reordering only. Which couriers appear here is set by the Master Admin
+  // during KYC (Courier Access & Seller Rate) — the API ignores any is_enabled
+  // a seller sends, so the payload carries priority alone. Down couriers are
+  // left out so they drop back into their old slot once they are back up.
+  async function autoSaveTpl(newList: { id: string; name: string; is_available: boolean }[]) {
     try {
-      const priorities = newList.map((c, idx) => ({ courier_id: c.id, priority: idx + 1, is_enabled: c.is_enabled }));
+      const priorities = newList
+        .filter((c) => c.is_available)
+        .map((c, idx) => ({ courier_id: c.id, priority: idx + 1 }));
       await api.patch("/settings/couriers", { priorities });
     } catch (err) {
       console.error("Failed to auto-save couriers:", err);
     }
   }
 
-  function moveTplUp(index: number) {
-    if (index === 0) return;
-    const newList = [...tplList];
-    const temp = newList[index - 1];
-    newList[index - 1] = newList[index];
-    newList[index] = temp;
-    setTplList(newList);
-    autoSaveTpl(newList);
-  }
-
-  function moveTplDown(index: number) {
-    if (index === tplList.length - 1) return;
-    const newList = [...tplList];
-    const temp = newList[index + 1];
-    newList[index + 1] = newList[index];
-    newList[index] = temp;
-    setTplList(newList);
-    autoSaveTpl(newList);
-  }
-
   function handleDragStart(index: number) {
+    if (!tplList[index]?.is_available) return;
     setDraggedItemIndex(index);
   }
 
@@ -325,6 +332,11 @@ export default function ProfilePage() {
   function handleDrop(e: React.DragEvent, index: number) {
     e.preventDefault();
     if (draggedItemIndex === null || draggedItemIndex === index) return;
+    // Down couriers always sit below the live ones — no dropping into their zone.
+    if (index >= liveTplCount || !tplList[draggedItemIndex]?.is_available) {
+      setDraggedItemIndex(null);
+      return;
+    }
     const newList = [...tplList];
     const draggedItem = newList[draggedItemIndex];
     newList.splice(draggedItemIndex, 1);
@@ -336,13 +348,6 @@ export default function ProfilePage() {
 
   function handleDragEnd() {
     setDraggedItemIndex(null);
-  }
-
-  function toggleTplEnabled(index: number) {
-    const newList = [...tplList];
-    newList[index].is_enabled = !newList[index].is_enabled;
-    setTplList(newList);
-    autoSaveTpl(newList);
   }
 
   // Note: sellers cannot add or remove couriers here — the courier list comes
@@ -725,6 +730,34 @@ export default function ProfilePage() {
           >
             {loading ? "Saving..." : "Save Bank Account Details"}
           </button>
+
+          {/* Settlement cycle — set by Mozopost, read-only for the seller. */}
+          {settlement && (
+            <div className="mt-[26px] pt-[22px] border-t border-[#EADFC8]">
+              <div className="text-[13px] font-semibold text-[#2F3A22]">Settlement Cycle</div>
+              <div className="text-[12px] text-[#8A9270] mt-[3px]">
+                How soon your COD collections are released to this bank account.
+              </div>
+              <div className="mt-[12px] flex flex-wrap items-center gap-[10px]">
+                <span className="inline-flex items-center gap-[8px] bg-[#EDF0E4] border border-[#CBD7B5] rounded-[9px] px-[14px] py-[9px]">
+                  <span className="text-[#546B41]">⏱</span>
+                  <span className="text-[14px] font-bold text-[#2F3A22] font-mono-nb">
+                    {settlement.payment_cycle_label}
+                  </span>
+                </span>
+                {settlement.is_platform_default && (
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#A59A7E] bg-white border border-[#E2D4B8] rounded-[6px] px-[8px] py-[4px]">
+                    Standard
+                  </span>
+                )}
+              </div>
+              <div className="text-[11.5px] text-[#8A9270] mt-[10px]">
+                {settlement.is_platform_default
+                  ? "You are on the standard cycle. Contact your account manager to negotiate a faster one."
+                  : "This cycle was agreed for your account. Contact your account manager to change it."}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -738,7 +771,7 @@ export default function ProfilePage() {
                 <div>
                   <div className="text-[17px] font-bold text-[#2F3A22] tracking-tight">TPL Priorities</div>
                   <div className="text-[12.5px] text-[#8A9270] mt-[4px]">
-                    Drag to reorder — the first enabled courier is tried first, then the next
+                    Drag to reorder — the courier at the top is tried first, then the next
                   </div>
                 </div>
                 <button
@@ -758,12 +791,7 @@ export default function ProfilePage() {
               {/* Shipping Rate Card — seller's own rate if set at KYC, else Global Rate */}
               {showRateCard && (
                 <div className="mt-[18px] pt-[18px] border-t border-[#EADFC8]">
-                  <SellerRateCard
-                    rates={rateCards}
-                    gstPercent={gstPercent}
-                    includeGst={showGstRates}
-                    onIncludeGstChange={setShowGstRates}
-                  />
+                  <SellerRateCard rates={rateCards} />
                 </div>
               )}
 
@@ -771,80 +799,68 @@ export default function ProfilePage() {
               <div className="mt-[22px] pt-[18px] border-t border-[#EADFC8]">
                 <div className="text-[13px] font-bold text-[#2F3A22] mb-[3px]">Priority Order</div>
                 <div className="text-[11.5px] text-[#8A9270] mb-[12px]">
-                  Position 1 is tried first. Turn a courier off to skip it entirely.
+                  Drag to reorder. Position 1 is tried first for every shipment.
                 </div>
               </div>
               <div className="border border-[#EADFC8] rounded-[12px] p-[14px] flex flex-col gap-[10px] bg-white text-left">
-                {tplList.map((t, index) => (
-                  <div
-                    key={t.id}
-                    draggable
-                    onDragStart={() => handleDragStart(index)}
-                    onDragOver={handleDragOver}
-                    onDrop={(e) => handleDrop(e, index)}
-                    onDragEnd={handleDragEnd}
-                    className={`group flex items-center gap-[12px] border rounded-[10px] px-[14px] py-[11px] transition-all cursor-grab active:cursor-grabbing ${
-                      draggedItemIndex === index
-                        ? "border-[#546B41] shadow-md opacity-75 bg-white"
-                        : t.is_enabled
-                          ? "border-[#E2D4B8] bg-[#FFF8EC] hover:border-[#D8CBAE]"
-                          : "border-[#EADFC8] bg-[#FAF7EF]"
-                    }`}
-                  >
-                    <span className="text-[#C7BCA0] text-[15px] select-none leading-none group-hover:text-[#8A9270] transition-colors" title="Drag to reorder">
-                      ⠿
-                    </span>
-                    <span
-                      className={`w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-[12.5px] font-bold font-mono-nb shrink-0 ${
-                        t.is_enabled
-                          ? "bg-[#546B41] text-[#FFF8EC]"
-                          : "bg-[#E2D4B8] text-[#8A9270]"
+                {tplList.map((t, index) => {
+                  const down = !t.is_available;
+                  return (
+                    <div
+                      key={t.id}
+                      draggable={!down}
+                      onDragStart={() => handleDragStart(index)}
+                      onDragOver={handleDragOver}
+                      onDrop={(e) => handleDrop(e, index)}
+                      onDragEnd={handleDragEnd}
+                      className={`group flex items-center gap-[12px] border rounded-[10px] px-[14px] py-[11px] transition-all ${
+                        down
+                          ? "border-[#E7E0CF] bg-[#F6F2E8] opacity-70 cursor-not-allowed"
+                          : draggedItemIndex === index
+                            ? "border-[#546B41] shadow-md opacity-75 bg-white cursor-grabbing"
+                            : "border-[#E2D4B8] bg-[#FFF8EC] hover:border-[#D8CBAE] cursor-grab active:cursor-grabbing"
                       }`}
                     >
-                      {index + 1}
-                    </span>
-                    <span
-                      className={`text-[13.5px] font-semibold tracking-[0.2px] truncate ${
-                        t.is_enabled ? "text-[#2F3A22]" : "text-[#A0A88D]"
-                      }`}
-                    >
-                      {t.name}
-                    </span>
-                    {!t.is_enabled && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#A59A7E] bg-white border border-[#E2D4B8] rounded-[5px] px-[6px] py-[2px] shrink-0">
-                        Off
-                      </span>
-                    )}
-
-                    <div className="ml-auto flex items-center gap-[10px] shrink-0">
-                      <div className="flex flex-col gap-[2px] leading-none select-none">
-                        <button
-                          onClick={() => moveTplUp(index)}
-                          disabled={index === 0}
-                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                          title="Move up in priority"
-                        >
-                          ▲
-                        </button>
-                        <button
-                          onClick={() => moveTplDown(index)}
-                          disabled={index === tplList.length - 1}
-                          className="w-[20px] h-[15px] rounded-[4px] border border-[#E2D4B8] bg-white text-[#8A9270] text-[8px] flex items-center justify-center hover:border-[#546B41] hover:text-[#546B41] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                          title="Move down in priority"
-                        >
-                          ▼
-                        </button>
-                      </div>
-                      <button
-                        onClick={() => toggleTplEnabled(index)}
-                        title={t.is_enabled ? "Turn this courier off" : "Turn this courier on"}
-                        className={`relative w-[34px] h-[20px] rounded-full transition-colors cursor-pointer ${t.is_enabled ? "bg-[#546B41]" : "bg-[#D8CBAE]"}`}
+                      <span
+                        className={`text-[15px] select-none leading-none transition-colors ${
+                          down ? "text-[#DCD3C0]" : "text-[#C7BCA0] group-hover:text-[#8A9270]"
+                        }`}
+                        title={down ? "Cannot be reordered while the service is down" : "Drag to reorder"}
                       >
-                        <span className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${t.is_enabled ? "translate-x-[14px]" : "translate-x-0"}`}></span>
-                      </button>
+                        {down ? "⏻" : "⠿"}
+                      </span>
+                      <span
+                        className={`w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-[12.5px] font-bold font-mono-nb shrink-0 ${
+                          down ? "bg-[#E2D4B8] text-[#A59A7E]" : "bg-[#546B41] text-[#FFF8EC]"
+                        }`}
+                      >
+                        {down ? "–" : index + 1}
+                      </span>
+                      <span
+                        className={`text-[13.5px] font-semibold tracking-[0.2px] truncate ${
+                          down ? "text-[#A0A88D]" : "text-[#2F3A22]"
+                        }`}
+                      >
+                        {t.name}
+                      </span>
+
+                      {down ? (
+                        <span className="ml-auto flex items-center gap-[6px] shrink-0">
+                          <span className="w-[6px] h-[6px] rounded-full bg-[#B4623F]" />
+                          <span className="text-[11px] font-semibold text-[#B4623F]">
+                            Courier service is down
+                          </span>
+                        </span>
+                      ) : (
+                        index === 0 && (
+                          <span className="ml-auto text-[10px] font-bold uppercase tracking-wider text-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded-[5px] px-[6px] py-[2px] shrink-0">
+                            First choice
+                          </span>
+                        )
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {tplList.length === 0 && (
                   <div className="py-[26px] text-center">
                     <div className="text-[12.5px] font-semibold text-[#2F3A22]">No couriers assigned</div>

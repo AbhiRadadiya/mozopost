@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
+import { creditWallet } from '../wallet/ledger';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 
 export const weightDisputesRouter = Router();
@@ -360,18 +361,12 @@ adminWeightDisputesRouter.post(
 
     await withTransaction(async (client) => {
       // Credit the seller wallet
-      const w = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [dispute.seller_id]);
-      const wallet = w.rows[0];
-      const balBefore = parseFloat(wallet.balance);
-      const balAfter  = balBefore + refundAmt;
-      await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
-      await client.query(
-        `INSERT INTO wallet_transactions
-           (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-         VALUES ($1,'refund',$2,$3,$4,$5,$6)`,
-        [wallet.id, refundAmt, balBefore, balAfter, dispute.order_id,
-         `Weight dispute refund — dispute #${dispute.id.slice(0,8)}`],
-      );
+      await creditWallet(client, dispute.seller_id, {
+        amount: refundAmt,
+        type: 'refund',
+        orderId: dispute.order_id,
+        description: `Weight dispute refund — dispute #${dispute.id.slice(0, 8)}`,
+      });
 
       // Mark dispute as done
       await client.query(

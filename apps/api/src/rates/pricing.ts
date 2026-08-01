@@ -96,7 +96,25 @@ export function codChargeFor(
   return round2(Math.max(quote.codChargeFixed, pctPart));
 }
 
-/** Adds GST on top of an amount. `gstPct` of 18 → +18%. */
-export function withGst(amount: number, gstPct: number): number {
-  return round2(num(amount) * (1 + num(gstPct) / 100));
+/**
+ * Splits a GST-INCLUSIVE amount into its taxable value and tax component.
+ *
+ * Every rate in `base_rates` / `global_rates` / `seller_rates` is entered
+ * inclusive of GST — the number Super Admin types is the number the seller sees
+ * and the number debited from their wallet, with nothing added on top. Invoices
+ * still have to report the tax separately, so it is extracted back out here:
+ *
+ *   taxable = amount / (1 + pct/100)      tax = amount − taxable
+ *
+ * e.g. ₹92 at 18% → taxable ₹77.97 + GST ₹14.03 = ₹92.00
+ */
+export function splitGst(
+  amount: number,
+  gstPct: number,
+): { taxable: number; tax: number; total: number } {
+  const total = round2(num(amount));
+  const pct = num(gstPct);
+  if (pct <= 0) return { taxable: total, tax: 0, total };
+  const taxable = round2(total / (1 + pct / 100));
+  return { taxable, tax: round2(total - taxable), total };
 }

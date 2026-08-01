@@ -14,11 +14,21 @@ declare global {
 export function AddMoneyModal({
   open,
   onClose,
+  initialAmount,
 }: {
   open: boolean;
   onClose: () => void;
+  /** Prefills the box — used when a bulk ship run reports a shortfall. */
+  initialAmount?: number;
 }) {
   const [amount, setAmount] = useState<string>("1000");
+
+  // Re-seed each time the modal opens so a new shortfall replaces the old one.
+  useEffect(() => {
+    if (!open) return;
+    const seed = Math.max(100, Math.ceil(initialAmount ?? 1000));
+    setAmount(String(seed));
+  }, [open, initialAmount]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [paymentStatus, setPaymentStatus] = useState<
