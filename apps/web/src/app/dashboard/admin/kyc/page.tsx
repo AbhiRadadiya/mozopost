@@ -566,7 +566,7 @@ export default function KycPage() {
             onSlabFilterChange={setSlabFilter}
           />
 
-          {/* 4. Assign managers */}
+          {/* 5. Assign managers */}
           <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">
             ⑤ Assign Managers{" "}
             <span className="text-[#a59a7e] font-normal normal-case tracking-normal">(optional)</span>

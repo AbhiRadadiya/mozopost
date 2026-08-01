@@ -11,6 +11,7 @@ interface Settlement {
   gross_amount: string;
   wallet_due: string;
   adjustments: string;
+  credit_used: string;
   net_amount: string;
   created_at: string;
 }
@@ -37,6 +38,7 @@ export default function CodSettlementsPage() {
   const [netoff, setNetoff] = useState({
     enabled: true,
     wallet: true,
+    credit: true,
   });
 
   // UTR Modal state
@@ -77,10 +79,11 @@ export default function CodSettlementsPage() {
   const netFor = (c: Settlement) => {
     const gross = parseFloat(c.gross_amount || c.net_amount || "0");
     const walletDue = parseFloat(c.wallet_due || "0");
+    const creditUsed = parseFloat(c.credit_used || "0");
     const adj = parseFloat(c.adjustments || "0");
 
     if (!netoff.enabled) return gross;
-    return gross - (netoff.wallet ? walletDue : 0) - adj;
+    return gross - (netoff.wallet ? walletDue : 0) - (netoff.credit ? creditUsed : 0) - adj;
   };
 
   const pendingCOD = settlements.filter(s => s.status === 'pending');
@@ -90,8 +93,9 @@ export default function CodSettlementsPage() {
   const totalWalletFloat = 4260000; // Mocked for now, normally an aggregation of all wallets
   const recoveredViaNetoff = pendingCOD.reduce((sum, c) => {
     const walletDue = parseFloat(c.wallet_due || "0");
+    const creditUsed = parseFloat(c.credit_used || "0");
     const adj = parseFloat(c.adjustments || "0");
-    return sum + (netoff.enabled ? ((netoff.wallet ? walletDue : 0) + adj) : 0);
+    return sum + (netoff.enabled ? ((netoff.wallet ? walletDue : 0) + (netoff.credit ? creditUsed : 0) + adj) : 0);
   }, 0);
   const pendingNetPayout = pendingCOD.reduce((sum, c) => sum + netFor(c), 0);
   const settled30d = settledCOD.reduce((sum, c) => sum + parseFloat(c.net_amount || "0"), 0) + 42000000; // Mock base to match design
@@ -120,6 +124,7 @@ export default function CodSettlementsPage() {
   const toggles = [
     noToggle("enabled", "COD Net-Off", "Master switch for automatic recovery"),
     noToggle("wallet", "Wallet due recovery", "Deduct negative wallet balance"),
+    noToggle("credit", "Credit recovery", "Recover credit used from COD"),
   ];
 
   const handleConfirmSettle = async () => {
@@ -157,7 +162,7 @@ export default function CodSettlementsPage() {
         <div>
           <h1 className="text-[24px] font-bold tracking-tight text-[#2F3A22]">Wallet & COD Settlements</h1>
           <p className="text-[13px] text-[#8A9270] mt-1">
-            COD Net-Off automatically recovers wallet dues before payout.
+            COD Net-Off automatically recovers wallet dues & credit before payout.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -237,6 +242,7 @@ export default function CodSettlementsPage() {
             <div className="font-bold">Net COD Payout</div>
             <div className="pl-3">= COD Collected</div>
             <div className="pl-3 text-[#B4623F]">− Wallet Due</div>
+            <div className="pl-3 text-[#B4623F]">− Credit Used</div>
             <div className="pl-3 text-[#A9842E]">− Adjustments</div>
           </div>
           <div className="mt-auto pt-4 text-[12px] text-[#6B7556]">
@@ -259,6 +265,7 @@ export default function CodSettlementsPage() {
                 <th className="px-5 py-3 font-semibold w-[25%]">Seller</th>
                 <th className="px-5 py-3 font-semibold text-right w-[15%]">Gross COD</th>
                 <th className="px-5 py-3 font-semibold text-right w-[12%]">Wallet due</th>
+                <th className="px-5 py-3 font-semibold text-right w-[12%]">Credit used</th>
                 <th className="px-5 py-3 font-semibold text-right w-[10%]">Adj.</th>
                 <th className="px-5 py-3 font-semibold text-right w-[15%]">Net payout</th>
                 <th className="px-5 py-3 w-[11%]"></th>
@@ -277,10 +284,12 @@ export default function CodSettlementsPage() {
                 settlements.map((c) => {
                   const gross = parseFloat(c.gross_amount || c.net_amount || "0");
                   const walletDue = parseFloat(c.wallet_due || "0");
-                                const adj = parseFloat(c.adjustments || "0");
+                  const creditUsed = parseFloat(c.credit_used || "0");
+                  const adj = parseFloat(c.adjustments || "0");
                   const net = netFor(c);
-                  
+
                   const showWallet = netoff.enabled && netoff.wallet && walletDue > 0;
+                  const showCredit = netoff.enabled && netoff.credit && creditUsed > 0;
 
                   return (
                     <tr key={c.id} className="text-[13px] hover:bg-[#FAF4E6]/30 transition-colors group">
@@ -300,6 +309,9 @@ export default function CodSettlementsPage() {
                       </td>
                       <td className="px-5 py-3 text-right font-mono" style={{ color: showWallet ? C.danger : "#C4B793" }}>
                         {showWallet ? fmtR(-walletDue) : "—"}
+                      </td>
+                      <td className="px-5 py-3 text-right font-mono" style={{ color: showCredit ? C.danger : "#C4B793" }}>
+                        {showCredit ? fmtR(-creditUsed) : "—"}
                       </td>
                       <td className="px-5 py-3 text-right font-mono" style={{ color: adj > 0 ? C.warn : "#C4B793" }}>
                         {adj > 0 ? fmtR(-adj) : "—"}
@@ -357,6 +369,7 @@ export default function CodSettlementsPage() {
         {activeBatch && (() => {
           const gross = parseFloat(activeBatch.gross_amount || activeBatch.net_amount || "0");
           const walletDue = parseFloat(activeBatch.wallet_due || "0");
+          const creditUsed = parseFloat(activeBatch.credit_used || "0");
           const adj = parseFloat(activeBatch.adjustments || "0");
           const net = netFor(activeBatch);
           const totalRecovered = gross - net;
@@ -365,6 +378,7 @@ export default function CodSettlementsPage() {
             { label: "COD collected", value: fmtR(gross), color: C.ink, weight: 600 }
           ];
           if (netoff.enabled && netoff.wallet && walletDue > 0) breakdowns.push({ label: "Wallet due recovered", value: fmtR(-walletDue), color: C.danger, weight: 500 });
+          if (netoff.enabled && netoff.credit && creditUsed > 0) breakdowns.push({ label: "Credit recovered", value: fmtR(-creditUsed), color: C.danger, weight: 500 });
           if (adj > 0) breakdowns.push({ label: "Adjustments", value: fmtR(-adj), color: C.warn, weight: 500 });
 
           return (

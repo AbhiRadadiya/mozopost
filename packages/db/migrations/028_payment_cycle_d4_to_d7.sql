@@ -7,24 +7,41 @@
 --   D1, D2, D3, D4, D5, D6, D7, weekly        (+ 'custom', legacy only)
 --
 -- `sellers.payment_cycle` is a VARCHAR on existing databases, so it accepts the
--- new codes with no change. `cod_remittances.payment_cycle` is the enum type
--- `payment_cycle`, which has to learn the new values or any remittance row
--- carrying a D+4…D+7 seller would fail to insert.
+-- new codes with no change.
 --
--- The new values go in BEFORE 'weekly' so `ORDER BY payment_cycle` still reads
--- D+1 → D+7 → Weekly instead of putting D4 at the end.
+-- `cod_remittances.payment_cycle` was the only column still on the `payment_cycle`
+-- ENUM type. This used to add the new values with `ALTER TYPE ... ADD VALUE`,
+-- which failed on any database where the type's owner is a different role than
+-- the one running migrations — a common split when `schema.sql` is applied by
+-- one role (e.g. a superuser bootstrap) and `migrate.js` runs as another (the
+-- app's own DB role). `ALTER TYPE ADD VALUE` requires owning the TYPE; the
+-- `IF NOT EXISTS` guard does not help because Postgres checks the permission
+-- before checking whether the value is already there.
 --
--- ALTER TYPE ... ADD VALUE is transaction-safe here (PG 12+) because this file
--- only *declares* the values — nothing casts a literal to the new values in the
--- same transaction.
+-- The column is converted to VARCHAR instead — matching `sellers.payment_cycle`,
+-- which has taken every new code without any type changes since it was never an
+-- enum to begin with. `ALTER TABLE ... ALTER COLUMN TYPE` only requires owning
+-- the TABLE, which every environment that got this far already does (every
+-- earlier migration touching `cod_remittances` succeeded). The now-unused enum
+-- type is dropped on a best-effort basis: if this role doesn't own it either,
+-- the DROP is skipped rather than failing the migration — an orphaned, unused
+-- type is harmless.
 --
 -- Idempotent — safe to re-run.
 -- ════════════════════════════════════════════════════════════
 
-ALTER TYPE payment_cycle ADD VALUE IF NOT EXISTS 'D4' BEFORE 'weekly';
-ALTER TYPE payment_cycle ADD VALUE IF NOT EXISTS 'D5' BEFORE 'weekly';
-ALTER TYPE payment_cycle ADD VALUE IF NOT EXISTS 'D6' BEFORE 'weekly';
-ALTER TYPE payment_cycle ADD VALUE IF NOT EXISTS 'D7' BEFORE 'weekly';
+ALTER TABLE cod_remittances
+  ALTER COLUMN payment_cycle TYPE VARCHAR(20) USING payment_cycle::text;
+
+ALTER TABLE cod_remittances ALTER COLUMN payment_cycle SET DEFAULT 'D2';
+
+DO $$
+BEGIN
+  DROP TYPE IF EXISTS payment_cycle;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE 'Skipping DROP TYPE payment_cycle — this role does not own it. '
+               'Harmless: nothing references the type any more.';
+END $$;
 
 -- A stale CHECK from migration 020 would reject the new codes. 021 already
 -- drops it; repeat here so a database that skipped 021 is not left broken.

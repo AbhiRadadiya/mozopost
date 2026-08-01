@@ -32,7 +32,7 @@ import { requireShopifyStore, ShopifyAppRequest } from './middleware';
 import { calculateRate, autoAllocateCourier } from '../orders/rating';
 import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from './fulfillment';
-import { creditWallet, debitWallet, InsufficientBalanceError } from '../wallet/ledger';
+import { creditWallet, debitWalletOrCredit, refundWalletOrCredit, InsufficientBalanceError } from '../wallet/ledger';
 
 export const shopifyAppRouter = Router();
 
@@ -633,18 +633,22 @@ shopifyAppRouter.post(
     
     if (!rate) throw new ApiError(422, 'No courier available for this route/weight combination.');
 
-    // 7. Wallet check + deduction (in transaction)
+    // 7. Wallet (+ credit facility) check and deduction, in transaction
+    let shopifyCharged: { walletPortion: number; creditPortion: number } | null = null;
     await withTransaction(async client => {
-      // Prepaid only. The check and the debit run against a LOCKED wallet row so
-      // this cannot race the dashboard's own bulk-book for the same seller.
+      // Wallet spent first, then credit facility if the seller has one. Both
+      // checked and debited against LOCKED rows so this cannot race the
+      // dashboard's own bulk-book for the same seller.
       const charge = rate!.totalFreight;
       try {
-        await debitWallet(client, sellerId, {
+        const debited = await debitWalletOrCredit(client, sellerId, {
           amount: charge,
           type: 'debit',
           orderId: order.id,
           description: `Freight — Shopify order ${shopifyOrderId} (${order.mozopost_order_id})`,
+          creditDescription: `Freight on credit — Shopify order ${shopifyOrderId} (${order.mozopost_order_id})`,
         });
+        shopifyCharged = { walletPortion: debited.walletPortion, creditPortion: debited.creditPortion };
       } catch (err) {
         if (err instanceof InsufficientBalanceError) {
           throw new ApiError(402,
@@ -691,9 +695,9 @@ shopifyAppRouter.post(
           `UPDATE orders SET status = 'unprocessed', courier_id = NULL, updated_at = NOW() WHERE id = $1`,
           [order.id],
         );
-        await creditWallet(client, sellerId, {
-          amount: rate!.totalFreight,
-          type: 'refund',
+        await refundWalletOrCredit(client, sellerId, {
+          walletPortion: shopifyCharged?.walletPortion ?? rate!.totalFreight,
+          creditPortion: shopifyCharged?.creditPortion ?? 0,
           orderId: order.id,
           description: `Refund — Courier booking failed for Shopify order ${shopifyOrderId}`,
         });

@@ -121,7 +121,9 @@ paymentsRouter.post(
 /* ──────────────────────────────────────────────────────────
    POST /api/v1/payments/razorpay/verify
    Called by the frontend AFTER Razorpay checkout completes.
-   Verifies HMAC-SHA256 signature then credits the wallet.
+   Verifies HMAC-SHA256 signature, confirms the PAYMENT (not just the
+   order) was actually captured, then credits the wallet with the
+   amount Razorpay actually received.
    Body: { razorpay_order_id, razorpay_payment_id, razorpay_signature }
    ────────────────────────────────────────────────────────── */
 paymentsRouter.post(
@@ -144,12 +146,36 @@ paymentsRouter.post(
       throw new ApiError(400, 'Invalid payment signature — possible tampering detected');
     }
 
-    // 2. Fetch authoritative order details from Razorpay
-    const rzpOrder  = await getRazorpay().orders.fetch(razorpay_order_id);
-    const sellerId  = String((rzpOrder.notes as any)?.seller_id ?? req.user!.sellerId);
-    const amtRupees = Number(rzpOrder.amount) / 100; // convert paise → rupees
+    // 2. Fetch the ORDER only to recover seller_id from its notes — the
+    //    order's `amount` is what was REQUESTED, not what was paid, so it
+    //    must never be used to decide how much to credit (a partial or
+    //    tampered payment would otherwise credit the full requested amount).
+    const rzpOrder = await getRazorpay().orders.fetch(razorpay_order_id);
+    const sellerId = String((rzpOrder.notes as any)?.seller_id ?? req.user!.sellerId);
 
-    // 3. Credit wallet with correct schema
+    // 3. Fetch the PAYMENT itself — the only source of truth for whether
+    //    money actually moved, and for how much. A valid HMAC signature only
+    //    proves the payload wasn't tampered with; it says nothing about
+    //    whether Razorpay actually captured funds (e.g. an authorized-but-
+    //    not-captured payment, or a partial payment, would still produce a
+    //    correctly-signed callback).
+    const payment = await getRazorpay().payments.fetch(razorpay_payment_id);
+
+    if (payment.order_id !== razorpay_order_id) {
+      throw new ApiError(400, 'Payment does not belong to this order');
+    }
+
+    if (payment.status !== 'captured') {
+      throw new ApiError(
+        400,
+        `Payment not captured (status: ${payment.status}). Wallet will not be credited.`
+      );
+    }
+
+    // 4. Credit wallet using the PAYMENT's actual amount, not the order's
+    //    requested amount — this is the amount Razorpay actually captured.
+    const amtRupees = Number(payment.amount) / 100; // convert paise → rupees
+
     try {
       await creditWallet({
         sellerId,
