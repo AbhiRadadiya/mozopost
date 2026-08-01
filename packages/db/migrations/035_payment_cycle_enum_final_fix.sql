@@ -33,12 +33,9 @@ BEGIN
   END IF;
 END $$;
 
-DO $$
-BEGIN
-  DROP TYPE IF EXISTS payment_cycle;
-EXCEPTION WHEN insufficient_privilege THEN
-  RAISE NOTICE 'Skipping DROP TYPE payment_cycle — this role does not own it. '
-               'Harmless: nothing references the type any more.';
-END $$;
+-- We deliberately do NOT attempt to drop the payment_cycle enum type here.
+-- While the cod_remittances table no longer uses it, dropping the type often fails
+-- with "dependent_objects_still_exist" errors if other views, functions, or 
+-- legacy tables still reference it. Leaving the unused type is completely harmless.
 
 ALTER TABLE sellers DROP CONSTRAINT IF EXISTS sellers_payment_cycle_check;
