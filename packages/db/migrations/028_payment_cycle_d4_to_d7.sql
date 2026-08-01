@@ -35,13 +35,10 @@ ALTER TABLE cod_remittances
 
 ALTER TABLE cod_remittances ALTER COLUMN payment_cycle SET DEFAULT 'D2';
 
-DO $$
-BEGIN
-  DROP TYPE IF EXISTS payment_cycle;
-EXCEPTION WHEN insufficient_privilege THEN
-  RAISE NOTICE 'Skipping DROP TYPE payment_cycle — this role does not own it. '
-               'Harmless: nothing references the type any more.';
-END $$;
+-- We deliberately do NOT attempt to drop the payment_cycle enum type here.
+-- While the cod_remittances table no longer uses it, dropping the type often fails
+-- with "dependent_objects_still_exist" errors if other views, functions, or 
+-- legacy tables still reference it. Leaving the unused type is completely harmless.
 
 -- A stale CHECK from migration 020 would reject the new codes. 021 already
 -- drops it; repeat here so a database that skipped 021 is not left broken.
