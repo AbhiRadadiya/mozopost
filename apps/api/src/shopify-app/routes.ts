@@ -32,6 +32,7 @@ import { requireShopifyStore, ShopifyAppRequest } from './middleware';
 import { calculateRate, autoAllocateCourier } from '../orders/rating';
 import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from './fulfillment';
+import { creditWallet, debitWallet, InsufficientBalanceError } from '../wallet/ledger';
 
 export const shopifyAppRouter = Router();
 
@@ -455,19 +456,12 @@ shopifyAppRouter.put(
         if (order.status !== 'cancelled') {
           await client.query(`UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [order.id]);
           if (order.status === 'booked' && parseFloat(order.total_freight) > 0) {
-            const w = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
-            if (w.rows.length > 0) {
-              const wallet = w.rows[0];
-              const balBefore = parseFloat(wallet.balance);
-              const balAfter  = balBefore + parseFloat(order.total_freight);
-              await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
-              await client.query(
-                `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-                 VALUES ($1,'refund',$2,$3,$4,$5,$6)`,
-                [wallet.id, order.total_freight, balBefore, balAfter, order.id,
-                 `Refund — order ${order.mozopost_order_id} cancelled via Shopify app`],
-              );
-            }
+            await creditWallet(client, sellerId, {
+              amount: parseFloat(order.total_freight),
+              type: 'refund',
+              orderId: order.id,
+              description: `Refund — order ${order.mozopost_order_id} cancelled via Shopify app`,
+            });
           }
           updatedFields.push('status');
         }
@@ -620,98 +614,43 @@ shopifyAppRouter.post(
         : 0;
     const billedWeight = Math.max(deadWeightKg, volWeight);
 
-    const isDevMode = process.env.MODE === 'dev' || process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'dev' || process.env.MOCK_COURIER === 'true';
-
     // 6. Rate & courier allocation
     let rate;
-    if (isDevMode) {
-      const dummyCourier = await queryOne<{ id: string, code: string }>(`SELECT id, code FROM couriers LIMIT 1`);
-      if (dummyCourier) {
-        rate = {
-          courierId: dummyCourier.id,
-          courierCode: dummyCourier.code,
-          baseFreight: 50,
-          codCharge: 0,
-          marginApplied: 10,
-          totalFreight: 60
-        };
-      }
+    if (reqCourierId) {
+      rate = await calculateRate({
+        courierId:   reqCourierId,
+        sellerId,
+        weightKg:    billedWeight,
+        paymentMode: order.payment_mode,
+        codAmount:   parseFloat(order.cod_amount || '0'),
+      });
     } else {
-      if (reqCourierId) {
-        rate = await calculateRate({
-          courierId:   reqCourierId,
-          sellerId,
-          weightKg:    billedWeight,
-          paymentMode: order.payment_mode,
-          codAmount:   parseFloat(order.cod_amount || '0'),
-        });
-      } else {
-        rate = await autoAllocateCourier(
-          sellerId, originPincode, order.consignee_pincode,
-          billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'),
-        );
-      }
+      rate = await autoAllocateCourier(
+        sellerId, originPincode, order.consignee_pincode,
+        billedWeight, order.payment_mode, parseFloat(order.cod_amount || '0'),
+      );
     }
     
     if (!rate) throw new ApiError(422, 'No courier available for this route/weight combination.');
 
     // 7. Wallet check + deduction (in transaction)
     await withTransaction(async client => {
-      const walletRes = await client.query(
-        `SELECT id, balance, COALESCE(credit_outstanding,0) AS credit_outstanding FROM wallets WHERE seller_id = $1`,
-        [sellerId],
-      );
-      if (!walletRes.rows.length) throw new ApiError(500, 'Wallet not found for seller.');
-
-      const wallet      = walletRes.rows[0];
-      const balance     = parseFloat(wallet.balance);
-      const outstanding = parseFloat(wallet.credit_outstanding);
-
-      const cfRes = await client.query(
-        `SELECT * FROM credit_facilities WHERE seller_id = $1 AND status = 'active'`, [sellerId],
-      );
-      const cf = cfRes.rows[0] || null;
-
-      let availableToSpend = balance;
-      if (cf) {
-        availableToSpend = balance + (parseFloat(cf.credit_limit) - outstanding);
-      }
-
-      if (availableToSpend < rate!.totalFreight) {
-        throw new ApiError(402,
-          `Insufficient wallet balance. Required ₹${rate!.totalFreight.toFixed(2)}, available ₹${availableToSpend.toFixed(2)}. ` +
-          `Please recharge the seller wallet from the Mozopost dashboard.`,
-        );
-      }
-
-      const useCredit = cf ? balance < rate!.totalFreight : false;
-      const charge    = rate!.totalFreight;
-
-      if (useCredit && cf) {
-        const walletPays     = Math.min(balance, charge);
-        const creditPays     = charge - walletPays;
-        const balAfter       = balance - walletPays;
-        const newOutstanding = outstanding + creditPays;
-        await client.query(
-          `UPDATE wallets SET balance = $1, credit_outstanding = $2 WHERE id = $3`,
-          [balAfter, newOutstanding, wallet.id],
-        );
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ($1,'credit_utilized',$2,$3,$4,$5,$6)`,
-          [wallet.id, charge, balance, balAfter, order.id,
-           `Freight on credit — Shopify order ${shopifyOrderId} (${order.mozopost_order_id})`],
-        );
-      } else {
-        const balBefore = balance;
-        const balAfter  = balBefore - charge;
-        await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, wallet.id]);
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ($1,'debit',$2,$3,$4,$5,$6)`,
-          [wallet.id, charge, balBefore, balAfter, order.id,
-           `Freight — Shopify order ${shopifyOrderId} (${order.mozopost_order_id})`],
-        );
+      // Prepaid only. The check and the debit run against a LOCKED wallet row so
+      // this cannot race the dashboard's own bulk-book for the same seller.
+      const charge = rate!.totalFreight;
+      try {
+        await debitWallet(client, sellerId, {
+          amount: charge,
+          type: 'debit',
+          orderId: order.id,
+          description: `Freight — Shopify order ${shopifyOrderId} (${order.mozopost_order_id})`,
+        });
+      } catch (err) {
+        if (err instanceof InsufficientBalanceError) {
+          throw new ApiError(402,
+            `${err.message} Please recharge the seller wallet from the Mozopost dashboard.`);
+        }
+        throw err;
       }
 
       // Assign courier & freight to order
@@ -726,31 +665,23 @@ shopifyAppRouter.post(
 
     // 8. Book AWB with courier adapter
     let booking: any;
-    if (isDevMode) {
-      booking = {
-        success: true,
-        awbNumber: 'MOCK_AWB_' + Date.now(),
-        mock: true
-      };
-    } else {
-      const adapter = getAdapter(rate.courierCode);
-      booking = await adapter.book({
-        orderId:         order.id,
-        mozopostOrderId: order.mozopost_order_id,
-        customer: { name: order.consignee_name, phone: order.consignee_phone, email: order.consignee_email },
-        shipping_address: {
-          address_line_1: order.consignee_address1, address_line_2: order.consignee_address2,
-          city: order.consignee_city, state: order.consignee_state, postal_code: order.consignee_pincode,
-        },
-        originPincode, warehouseId: warehouse.id, originName: warehouse.name,
-        originPhone: warehouse.contact_phone, originAddress: warehouse.address_line1,
-        originCity: warehouse.city, originState: warehouse.state,
-        package: { weight: billedWeight },
-        payment_mode: order.payment_mode,
-        cod_amount:   parseFloat(order.cod_amount || '0'),
-        declared_value: parseFloat(order.declared_value || '0'),
-      });
-    }
+    const adapter = getAdapter(rate.courierCode);
+    booking = await adapter.book({
+      orderId:         order.id,
+      mozopostOrderId: order.mozopost_order_id,
+      customer: { name: order.consignee_name, phone: order.consignee_phone, email: order.consignee_email },
+      shipping_address: {
+        address_line_1: order.consignee_address1, address_line_2: order.consignee_address2,
+        city: order.consignee_city, state: order.consignee_state, postal_code: order.consignee_pincode,
+      },
+      originPincode, warehouseId: warehouse.id, originName: warehouse.name,
+      originPhone: warehouse.contact_phone, originAddress: warehouse.address_line1,
+      originCity: warehouse.city, originState: warehouse.state,
+      package: { weight: billedWeight },
+      payment_mode: order.payment_mode,
+      cod_amount:   parseFloat(order.cod_amount || '0'),
+      declared_value: parseFloat(order.declared_value || '0'),
+    });
 
     // 9. Handle booking result
     if (!booking.success) {
@@ -760,17 +691,12 @@ shopifyAppRouter.post(
           `UPDATE orders SET status = 'unprocessed', courier_id = NULL, updated_at = NOW() WHERE id = $1`,
           [order.id],
         );
-        const w2 = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
-        const w  = w2.rows[0];
-        const currBal     = parseFloat(w.balance);
-        const refBalAfter = currBal + rate!.totalFreight;
-        await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [refBalAfter, w.id]);
-        await client.query(
-          `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-           VALUES ($1,'refund',$2,$3,$4,$5,$6)`,
-          [w.id, rate!.totalFreight, currBal, refBalAfter, order.id,
-           `Refund — Courier booking failed for Shopify order ${shopifyOrderId}`],
-        );
+        await creditWallet(client, sellerId, {
+          amount: rate!.totalFreight,
+          type: 'refund',
+          orderId: order.id,
+          description: `Refund — Courier booking failed for Shopify order ${shopifyOrderId}`,
+        });
       });
       throw new ApiError(502, `Courier booking failed: ${booking.error || 'Courier API rejected the request.'}`);
     }
@@ -851,7 +777,7 @@ shopifyAppRouter.post(
     }
 
     const { processBulkBook } = await import('../orders/services');
-    const results = await processBulkBook(sellerId, Array.from(finalOrderIds));
+    const { results } = await processBulkBook(sellerId, Array.from(finalOrderIds));
 
     res.status(201).json({
       success: true,

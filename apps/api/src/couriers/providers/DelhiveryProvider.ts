@@ -119,17 +119,20 @@ export class DelhiveryProvider implements CourierProvider {
     const isReverse = (order as any).is_reverse === true;
     const paymentMode = isReverse ? 'Pickup' : order.payment_mode === 'COD' ? 'COD' : 'Prepaid';
 
+    const shipmentAddress = isReverse ? order.pickup_address : order.delivery_address;
+    const warehouseAddress = isReverse ? order.delivery_address : order.pickup_address;
+
     const buildData = () => JSON.stringify({
       shipments: [
         {
-          name: order.delivery_address.name,
-          add: order.delivery_address.address_line1,
-          add2: order.delivery_address.address_line2 || '',
-          city: order.delivery_address.city,
-          state: order.delivery_address.state,
-          pin: order.delivery_address.pincode,
-          country: order.delivery_address.country || 'India',
-          phone: order.delivery_address.phone,
+          name: shipmentAddress.name,
+          add: shipmentAddress.address_line1,
+          add2: shipmentAddress.address_line2 || '',
+          city: shipmentAddress.city,
+          state: shipmentAddress.state,
+          pin: shipmentAddress.pincode,
+          country: shipmentAddress.country || 'India',
+          phone: shipmentAddress.phone,
           order: order.order_id,
           payment_mode: paymentMode,
           cod_amount: order.payment_mode === 'COD' ? order.cod_amount : 0,
@@ -142,16 +145,17 @@ export class DelhiveryProvider implements CourierProvider {
           products_desc: (order.items || []).map((i) => i.name).join(', ').slice(0, 200) || 'Order',
           hsn_code: (order.items?.[0] as any)?.hsn_code || '',
           seller_gst_tin: (order as any).seller_gst_tin || '',
+          return_direction: isReverse ? 'RTO' : undefined,
         },
       ],
       pickup_location: {
-        name: order.pickup_address.name.startsWith('MZP_') ? order.pickup_address.name : `MZP_${order.pickup_address.name.replace(/-/g, '')}`,
-        add: order.pickup_address.address_line1,
-        city: order.pickup_address.city,
-        state: order.pickup_address.state,
-        pin: order.pickup_address.pincode,
-        country: order.pickup_address.country || 'India',
-        phone: order.pickup_address.phone,
+        name: warehouseAddress.name.startsWith('MZP_') ? warehouseAddress.name : `MZP_${warehouseAddress.name.replace(/-/g, '')}`,
+        add: warehouseAddress.address_line1,
+        city: warehouseAddress.city,
+        state: warehouseAddress.state,
+        pin: warehouseAddress.pincode,
+        country: warehouseAddress.country || 'India',
+        phone: warehouseAddress.phone,
       },
     });
 
@@ -175,8 +179,8 @@ export class DelhiveryProvider implements CourierProvider {
 
       // Delhivery aggregator model: auto-register the warehouse on first use.
       if ((!pkg || pkg.error || !pkg.waybill || pkg.status === 'Fail') && getErrorString().includes('clientwarehouse matching query does not exist')) {
-        console.log(`[DELHIVERY] Auto-registering missing warehouse ${order.pickup_address.name}...`);
-        await this.registerWarehouse(order.pickup_address.name, order.pickup_address, order.pickup_address.name).catch((e) =>
+        console.log(`[DELHIVERY] Auto-registering missing warehouse ${warehouseAddress.name}...`);
+        await this.registerWarehouse(warehouseAddress.name, warehouseAddress, warehouseAddress.name).catch((e) =>
           console.error('[DELHIVERY] Auto-register failed:', e.message),
         );
         res = await doShip();

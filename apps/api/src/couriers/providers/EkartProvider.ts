@@ -146,16 +146,19 @@ export class EkartProvider implements CourierProvider {
       const taxable = +(order.total_value / 1.18).toFixed(2);
       const taxValue = +(order.total_value - taxable).toFixed(2);
 
+      const sellerAddr = isReverse ? order.delivery_address : order.pickup_address;
+      const consigneeAddr = isReverse ? order.pickup_address : order.delivery_address;
+
       const body: any = {
-        seller_name: order.pickup_address.name,
-        seller_address: order.pickup_address.address_line1,
+        seller_name: sellerAddr.name,
+        seller_address: sellerAddr.address_line1,
         seller_gst_tin: (order as any).seller_gst_tin || '',
         consignee_gst_amount: 0,
         order_number: order.order_id,
         invoice_number: (order as any).invoice_number || `INV-${order.order_id}`,
         invoice_date: (order as any).invoice_date || new Date().toISOString().slice(0, 10),
-        consignee_name: order.delivery_address.name,
-        consignee_alternate_phone: order.delivery_address.phone,
+        consignee_name: consigneeAddr.name,
+        consignee_alternate_phone: consigneeAddr.phone,
         products_desc: (order.items || []).map((i) => i.name).join(', ').slice(0, 200) || 'Order',
         payment_mode: isReverse ? 'Pickup' : isCod ? 'COD' : 'Prepaid',
         category_of_goods: (order as any).category_of_goods || 'General',

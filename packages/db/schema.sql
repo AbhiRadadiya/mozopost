@@ -21,7 +21,7 @@ DO $$ BEGIN CREATE TYPE cod_settlement_status AS ENUM ('pending','processing','s
 DO $$ BEGIN CREATE TYPE courier_status AS ENUM ('active','inactive','testing','error'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_status AS ENUM ('open','in_progress','escalated','closed'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE TYPE ticket_priority AS ENUM ('low','medium','high','critical'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-DO $$ BEGIN CREATE TYPE payment_cycle AS ENUM ('D1','D2','D3','weekly','custom'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE payment_cycle AS ENUM ('D1','D2','D3','D4','D5','D6','D7','weekly','custom'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- ── TENANTS ────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS tenants (
@@ -429,6 +429,14 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read);
 
+-- ── ADMIN ──────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS admin_impersonation_logs (
+  id SERIAL PRIMARY KEY,
+  admin_email VARCHAR(255) NOT NULL,
+  admin_user_id UUID NOT NULL,
+  seller_id UUID NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);
 -- ── AUDIT LOG ──────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS audit_logs (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

@@ -2,6 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import {
+  PAYMENT_CYCLES,
+  SELECTABLE_PAYMENT_CYCLES,
+  defaultPaymentCycle,
+} from '../config/payment-cycles';
+import { BILLING_MODES, DEFAULT_BILLING_MODE } from '../config/billing-modes';
+import { creditWallet, debitWallet } from '../wallet/ledger';
 // ════════════════════════════════════════════════════════════
 // COURIERS — accessible to authenticated sellers (read-only list)
 // ════════════════════════════════════════════════════════════
@@ -35,12 +42,29 @@ couriersRouter.get(
 export const adminRouter = Router();
 adminRouter.use(requireAuth, requireRole('master_admin', 'super_admin'));
 
+/**
+ * GET /platform-defaults
+ * Values Super Admin owns that Master Admin needs while onboarding a seller.
+ * The KYC modal pre-selects `defaultPaymentCycle` for any seller who has no
+ * cycle of their own yet.
+ */
+adminRouter.get(
+  '/platform-defaults',
+  ah(async (_req, res) => {
+    res.json({
+      defaultPaymentCycle: await defaultPaymentCycle(),
+      selectablePaymentCycles: SELECTABLE_PAYMENT_CYCLES,
+      defaultBillingMode: DEFAULT_BILLING_MODE,
+    });
+  }),
+);
+
 adminRouter.get(
   '/merchants',
   ah(async (req, res) => {
     const rows = await query(
-      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle, s.credit_limit,
-              s.auto_recover_cod, s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime,
+      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle,
+              s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode,
               u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
               w.balance as wallet_balance,
               (SELECT COUNT(*) FROM orders o WHERE o.seller_id = s.id) as order_count,
@@ -166,16 +190,6 @@ adminRouter.post(
 
     // Log this impersonation event for Master Admin auditing
     await query(`
-      CREATE TABLE IF NOT EXISTS admin_impersonation_logs (
-        id SERIAL PRIMARY KEY,
-        admin_email VARCHAR(255) NOT NULL,
-        admin_user_id UUID NOT NULL,
-        seller_id UUID NOT NULL,
-        created_at TIMESTAMP DEFAULT NOW()
-      )
-    `);
-    
-    await query(`
       INSERT INTO admin_impersonation_logs (admin_email, admin_user_id, seller_id)
       VALUES ($1, $2, $3)
     `, [req.user!.email, req.user!.sub, sellerId]);
@@ -196,23 +210,26 @@ adminRouter.patch(
 );
 
 const KYC_STATUSES = ['pending', 'submitted', 'verified', 'rejected'] as const;
-const PAYMENT_CYCLES = ['D1', 'D2', 'D3', 'weekly', 'custom'] as const;
-/** Values the credit_billing_cycle enum accepts — a subset of PAYMENT_CYCLES. */
-const CREDIT_BILLING_CYCLES = ['D1', 'D2', 'weekly'] as const;
 
 const kycSchema = z.object({
   kycStatus: z.enum(KYC_STATUSES),
   reason: z.string().optional(),
-  // Accepts legacy casing ('Weekly') and normalises it.
-  paymentCycle: z
-    .string()
-    .optional()
-    .transform((v) => {
-      if (!v) return undefined;
-      return PAYMENT_CYCLES.find((c) => c.toLowerCase() === v.toLowerCase());
-    }),
-  creditLimit: z.coerce.number().min(0).optional(),
-  autoRecoverCod: z.boolean().optional(),
+  /**
+   * Three distinct meanings, all of which matter:
+   *   omitted  → leave the seller's cycle untouched (Reject does this)
+   *   null     → clear it, so the seller follows the platform default
+   *   'D1'/…   → pin this cycle to this seller only
+   * Legacy casing ('Weekly') is normalised before validation.
+   */
+  paymentCycle: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined) return v;
+      const s = String(v);
+      return PAYMENT_CYCLES.find((c) => c.toLowerCase() === s.toLowerCase()) ?? s;
+    },
+    z.union([z.enum(PAYMENT_CYCLES), z.null()]).optional(),
+  ),
+  billingMode: z.enum(BILLING_MODES).optional(),
   isPrime: z.boolean().optional(),
   accountManagerId: z.string().uuid().nullable().optional(),
   salesManagerId: z.string().uuid().nullable().optional(),
@@ -233,6 +250,10 @@ adminRouter.patch(
     // Only a verified seller becomes active; everything else stays gated.
     const newUserStatus = dto.kycStatus === 'verified' ? 'active' : 'pending_kyc';
 
+    // Was the cycle part of this request at all? Reject omits it entirely, and
+    // an explicit null means "clear it and follow the platform default".
+    const cycleProvided = dto.paymentCycle !== undefined;
+
     await withTransaction(async (client) => {
       await client.query(
         `UPDATE users SET kyc_status = $1, status = $2, kyc_rejection_reason = $3, updated_at = NOW()
@@ -241,54 +262,28 @@ adminRouter.patch(
       );
 
       // Commercial terms are saved independently of the verdict — a "Hold"
-      // must not lose the credit limit / cycle the exec already entered.
+      // must not lose the cycle the exec already entered.
       await client.query(
         `UPDATE sellers SET
-           payment_cycle      = COALESCE($1, payment_cycle),
-           credit_limit       = COALESCE($2, credit_limit),
-           auto_recover_cod   = COALESCE($3, auto_recover_cod),
+           -- $1 decides whether the cycle was in the payload at all; $2 may be
+           -- NULL on purpose, which is how a seller goes back to inheriting.
+           payment_cycle      = CASE WHEN $1::boolean THEN $2 ELSE payment_cycle END,
+           billing_mode       = COALESCE($3, billing_mode),
            is_prime           = COALESCE($4, is_prime),
            account_manager_id = $5,
            sales_manager_id   = $6,
            updated_at         = NOW()
          WHERE id = $7`,
         [
+          cycleProvided,
           dto.paymentCycle ?? null,
-          dto.creditLimit ?? null,
-          dto.autoRecoverCod ?? null,
+          dto.billingMode ?? null,
           dto.isPrime ?? null,
           dto.accountManagerId ?? null,
           dto.salesManagerId ?? null,
           sellerId,
         ],
       );
-
-      // The booking engine reads credit from `credit_facilities`, not
-      // `sellers.credit_limit` — keep the two in sync so a limit set during
-      // onboarding actually lets the seller ship on credit.
-      if (dto.creditLimit !== undefined) {
-        // credit_billing_cycle has its own value set — only map when compatible.
-        const billingCycle = CREDIT_BILLING_CYCLES.includes(dto.paymentCycle as never)
-          ? dto.paymentCycle
-          : null;
-
-        await client.query(
-          `INSERT INTO credit_facilities (seller_id, credit_limit, status, billing_cycle, assigned_by)
-           VALUES ($1, $2, $3, COALESCE($4::credit_billing_cycle, 'D2'), $5)
-           ON CONFLICT (seller_id) DO UPDATE
-             SET credit_limit  = EXCLUDED.credit_limit,
-                 status        = EXCLUDED.status,
-                 billing_cycle = COALESCE($4::credit_billing_cycle, credit_facilities.billing_cycle),
-                 updated_at    = NOW()`,
-          [
-            sellerId,
-            dto.creditLimit,
-            dto.creditLimit > 0 ? 'active' : 'removed',
-            billingCycle,
-            req.user!.sub,
-          ],
-        );
-      }
 
       // A verified seller must have a wallet, otherwise booking fails later.
       await client.query(
@@ -305,24 +300,44 @@ adminRouter.patch(
 adminRouter.post(
   '/wallets/:sellerId/adjust',
   ah(async (req: AuthedRequest, res) => {
-    const { amount, type } = req.body; // type: 'credit' | 'debit'
-    if (!amount || amount <= 0) throw new ApiError(400, 'amount must be positive');
+    // `amount` used to be taken straight off the body. A JSON string slipped
+    // through the `amount <= 0` guard and then `balance + "500"` concatenated,
+    // turning ₹1000 into ₹1000500. Coerce and validate before it reaches money.
+    const { amount: amt, type } = z
+      .object({
+        amount: z.coerce.number().positive('amount must be positive').max(10_000_000),
+        type: z.enum(['credit', 'debit']),
+      })
+      .parse(req.body);
 
     await withTransaction(async (client) => {
-      const w = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [req.params.sellerId]);
-      if (!w.rows[0]) throw new ApiError(404, 'Wallet not found');
-      const before = parseFloat(w.rows[0].balance);
-      const after = type === 'credit' ? before + amount : before - amount;
-      await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [after, w.rows[0].id]);
-      await client.query(
-        `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, description)
-         VALUES ($1,'adjustment',$2,$3,$4,$5)`,
-        [w.rows[0].id, type === 'credit' ? amount : -amount, before, after, `Manual ${type} by admin`],
-      );
+      const move = type === 'credit' ? creditWallet : debitWallet;
+      await move(client, req.params.sellerId, {
+        amount: amt,
+        type: 'adjustment',
+        description: `Manual ${type} by admin`,
+      });
     });
 
     res.json({ message: 'Wallet adjusted' });
   }),
+);
+
+adminRouter.get(
+  '/wallet-transactions/:sellerId',
+  ah(async (req, res) => {
+    const rows = await query(
+      `SELECT wt.*, s.business_name 
+       FROM wallet_transactions wt
+       JOIN wallets w ON w.id = wt.wallet_id
+       JOIN sellers s ON s.id = w.seller_id
+       WHERE s.id = $1
+       ORDER BY wt.created_at DESC
+       LIMIT 500`,
+      [req.params.sellerId]
+    );
+    res.json({ transactions: rows });
+  })
 );
 
 // Margins are gone — platform margin is now implicit (global_rates − base_rates).
@@ -472,13 +487,32 @@ superAdminRouter.get(
   }),
 );
 
+/**
+ * Settings that only accept a fixed set of values. The Super Admin UI renders a
+ * dropdown for these; validating here too stops a bad value from reaching the
+ * KYC modal (where it would silently fall back and confuse the sales team).
+ */
+const SETTING_ALLOWED_VALUES: Record<string, readonly string[]> = {
+  default_payment_cycle: SELECTABLE_PAYMENT_CYCLES,
+};
+
 superAdminRouter.patch(
   '/global-settings/:key',
   ah(async (req, res) => {
+    const { key } = req.params;
+    const allowed = SETTING_ALLOWED_VALUES[key];
+
+    if (allowed && !allowed.includes(String(req.body.value))) {
+      throw new ApiError(
+        400,
+        `Invalid value for "${key}". Allowed: ${allowed.join(', ')}`,
+      );
+    }
+
     await query(
       `INSERT INTO global_settings (key, value) VALUES ($1, $2)
        ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()`,
-      [req.params.key, JSON.stringify(req.body.value)],
+      [key, JSON.stringify(req.body.value)],
     );
     res.json({ message: 'Setting updated' });
   }),

@@ -11,27 +11,27 @@
  * on screen is the number that gets debited.
  */
 
-import { CourierRateGroup, applyGst, money, num } from "./types";
+import { CourierRateGroup, money, num } from "./types";
 import { courierTheme } from "./RateTable";
 
 interface SellerRateCardProps {
   rates: CourierRateGroup[];
   loading?: boolean;
-  gstPercent: number;
-  includeGst: boolean;
-  onIncludeGstChange: (next: boolean) => void;
   emptyText?: string;
 }
 
+/**
+ * Rates are shown exactly as configured — the fixed freight, no GST applied.
+ * The old "Include GST" toggle let the same row read two different numbers,
+ * which made the card ambiguous; GST is added at booking and appears on the
+ * invoice instead.
+ */
 export function SellerRateCard({
   rates,
   loading = false,
-  gstPercent,
-  includeGst,
-  onIncludeGstChange,
   emptyText = "No rates configured for your account yet. Contact support.",
 }: SellerRateCardProps) {
-  const fmt = (v: string | number) => money(applyGst(v, gstPercent, includeGst));
+  const fmt = (v: string | number) => money(v);
 
   return (
     <div className="w-full">
@@ -45,35 +45,6 @@ export function SellerRateCard({
             You are charged the smallest slab that covers your billed weight
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => onIncludeGstChange(!includeGst)}
-          className={`flex items-center gap-[9px] rounded-[9px] border px-[12px] py-[8px] transition-colors cursor-pointer shrink-0 ${
-            includeGst
-              ? "bg-[#EDF0E4] border-[#CBD7B5]"
-              : "bg-white border-[#E2D4B8] hover:border-[#D8CBAE]"
-          }`}
-        >
-          <span
-            className={`relative w-[34px] h-[20px] rounded-full transition-colors shrink-0 ${
-              includeGst ? "bg-[#546B41]" : "bg-[#D8CBAE]"
-            }`}
-          >
-            <span
-              className={`absolute top-[2px] left-[2px] w-[16px] h-[16px] bg-white rounded-full transition-transform ${
-                includeGst ? "translate-x-[14px]" : "translate-x-0"
-              }`}
-            />
-          </span>
-          <span
-            className={`text-[12px] font-semibold whitespace-nowrap ${
-              includeGst ? "text-[#546B41]" : "text-[#6B7556]"
-            }`}
-          >
-            Include {gstPercent}% GST
-          </span>
-        </button>
       </div>
 
       {/* ── Loading ────────────────────────────────────────── */}
@@ -105,27 +76,44 @@ export function SellerRateCard({
             );
             const codFixed = num(group.cod_charge_fixed);
             const codPct = num(group.cod_charge_pct);
+            /** Super Admin has the courier down platform-wide. */
+            const down = group.courier_available === false;
 
             return (
               <div
                 key={group.courier_id}
-                className="bg-white border border-[#E2D4B8] rounded-[14px] overflow-hidden shadow-sm hover:border-[#D8CBAE] transition-colors"
+                className={`border rounded-[14px] overflow-hidden shadow-sm transition-colors ${
+                  down
+                    ? "bg-[#F6F2E8] border-[#E7E0CF] opacity-75"
+                    : "bg-white border-[#E2D4B8] hover:border-[#D8CBAE]"
+                }`}
               >
                 {/* Courier header */}
                 <div className="flex items-center gap-[11px] px-[16px] py-[12px] bg-[#FAF4E6] border-b border-[#EADFC8]">
                   <span
                     className="w-[34px] h-[34px] rounded-[9px] text-white flex items-center justify-center text-[12px] font-bold font-mono-nb shrink-0"
-                    style={{ backgroundColor: theme.bg }}
+                    style={{ backgroundColor: down ? "#A59A7E" : theme.bg }}
                   >
                     {theme.code}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[14px] font-bold text-[#2F3A22] truncate">
+                    <div
+                      className={`text-[14px] font-bold truncate ${down ? "text-[#8A9270]" : "text-[#2F3A22]"}`}
+                    >
                       {group.courier_name}
                     </div>
-                    <div className="text-[11px] text-[#8A9270] mt-[1px]">
-                      {slabs.length} weight slab{slabs.length === 1 ? "" : "s"}
-                    </div>
+                    {down ? (
+                      <div className="flex items-center gap-[5px] mt-[2px]">
+                        <span className="w-[6px] h-[6px] rounded-full bg-[#B4623F] shrink-0" />
+                        <span className="text-[11px] font-semibold text-[#B4623F]">
+                          Courier service is down
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-[#8A9270] mt-[1px]">
+                        {slabs.length} weight slab{slabs.length === 1 ? "" : "s"}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-col items-end gap-[3px] shrink-0">

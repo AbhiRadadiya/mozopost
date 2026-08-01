@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { api, apiErrorMessage } from '@/lib/api';
+import { ShipResultModal, PendingShipModal, ShipResultRow, ShipResultSummary } from './ShipResultModal';
+import { AddMoneyModal } from '@/components/AddMoneyModal';
 import { Snackbar, Alert, Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from '@mui/material';
 import { Field, Input } from '@/components/ui';
 import { Modal } from '@/components/ui/Modal';
@@ -115,32 +117,25 @@ function ProSelect({ label, required, children, ...rest }: React.SelectHTMLAttri
    Ship / Schedule Pickup Modal
    ───────────────────────────────────────────────────────── */
 function ShipModal({
-  open, orderIds, onClose, onSuccess, couriers
+  open, orderIds, onClose, onSuccess, couriers, onResult
 }: {
   open: boolean; orderIds: string[]; onClose: () => void; onSuccess: () => void; couriers: Courier[];
+  /** Hands the run's outcome to the page, which renders ShipResultModal. */
+  onResult: (results: ShipResultRow[], summary: ShipResultSummary) => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
 
   async function handleShip() {
     setError(''); setSubmitting(true);
     try {
       const { data } = await api.post('/orders/bulk-book', { orderIds });
-      
-      const successful = data.results.filter((r: any) => r.success).length;
-      const failed = data.results.length - successful;
-      
-      if (failed > 0) {
-        const failedMessages = data.results
-          .filter((r: any) => !r.success)
-          .map((r: any) => r.message)
-          .join(' | ');
-        setError(`${successful} shipped, ${failed} failed: ${failedMessages}`);
-      } else {
-        setSuccess(`Successfully shipped ${successful} order(s)!`);
-        setTimeout(() => { onSuccess(); onClose(); setSuccess(''); }, 1800);
-      }
+      // Every outcome — all-shipped, part-shipped, KYC-blocked — goes to the
+      // result modal. It is the only place that can show which orders are still
+      // waiting and what a top-up would cost.
+      onSuccess();
+      onClose();
+      onResult(data.results || [], data.summary);
     } catch (err) { setError(apiErrorMessage(err)); }
     finally { setSubmitting(false); }
   }
@@ -178,12 +173,6 @@ function ShipModal({
             <div className="flex items-start gap-3 p-4 mb-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#991B1B]">
               <svg className="shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
               {error}
-            </div>
-          )}
-          {success && (
-            <div className="flex items-center gap-3 p-4 mb-4 rounded-xl bg-[#D1FAE5] border border-[#6EE7B7] text-sm font-medium text-[#065F46]">
-              <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>
-              {success}
             </div>
           )}
         </div>
@@ -706,6 +695,48 @@ export default function OrdersPage() {
   const [couriers, setCouriers] = useState<Courier[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [shipModal, setShipModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
+  /** Outcome of the last bulk ship run — drives the result modal. */
+  const [shipResult, setShipResult] = useState<{
+    results: ShipResultRow[];
+    summary: ShipResultSummary | null;
+  }>({ results: [], summary: null });
+  /** Wallet top-up, prefilled with whatever the last run fell short by. */
+  const [rechargeAmount, setRechargeAmount] = useState<number | null>(null);
+  /**
+   * Orders the last run could not pay for. Held across the top-up so they can
+   * be shipped straight from the modal instead of hunting them down again.
+   */
+  const [pendingShip, setPendingShip] = useState<ShipResultRow[]>([]);
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const [pendingBalance, setPendingBalance] = useState(0);
+  const [retryShipping, setRetryShipping] = useState(false);
+
+  /** Re-opens the pending list with a fresh wallet balance after a top-up. */
+  async function reopenPending() {
+    if (!pendingShip.length) return;
+    try {
+      const { data } = await api.get('/wallet');
+      setPendingBalance(Number(data?.wallet?.balance ?? 0));
+    } catch { setPendingBalance(0); }
+    setPendingOpen(true);
+  }
+
+  /** Ships the carried-over orders and swaps back to the result modal. */
+  async function shipPending(orderIds: string[]) {
+    setRetryShipping(true);
+    try {
+      const { data } = await api.post('/orders/bulk-book', { orderIds });
+      setPendingOpen(false);
+      setPendingShip([]);
+      load();
+      setSelected([]);
+      setShipResult({ results: data.results || [], summary: data.summary });
+    } catch (err) {
+      console.error('Retry ship failed:', err);
+    } finally {
+      setRetryShipping(false);
+    }
+  }
   const [cancelModal, setCancelModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -778,6 +809,33 @@ export default function OrdersPage() {
         onClose={() => setShipModal({ open: false, ids: [] })}
         onSuccess={() => { load(); setSelected([]); }}
         couriers={couriers}
+        onResult={(results, summary) => setShipResult({ results, summary })}
+      />
+      <ShipResultModal
+        open={!!shipResult.summary}
+        results={shipResult.results}
+        summary={shipResult.summary}
+        onClose={() => setShipResult({ results: [], summary: null })}
+        onRecharge={(amount) => {
+          // Carry the unpaid orders across the top-up so they come back ready to ship.
+          setPendingShip(shipResult.results.filter((r) => !r.success && r.reason === 'wallet'));
+          setShipResult({ results: [], summary: null });
+          setRechargeAmount(amount);
+        }}
+      />
+      <PendingShipModal
+        open={pendingOpen}
+        pending={pendingShip}
+        walletBalance={pendingBalance}
+        shipping={retryShipping}
+        onClose={() => { setPendingOpen(false); setPendingShip([]); }}
+        onShip={shipPending}
+        onRecharge={(amount) => { setPendingOpen(false); setRechargeAmount(amount); }}
+      />
+      <AddMoneyModal
+        open={rechargeAmount !== null}
+        initialAmount={rechargeAmount ?? undefined}
+        onClose={() => { setRechargeAmount(null); load(); reopenPending(); }}
       />
       <CancelShipModal
         open={cancelModal.open}
@@ -1024,7 +1082,6 @@ export default function OrdersPage() {
                         </TableCell>
                         <TableCell>
                           <div className="font-mono-nb font-semibold text-[#2F3A22] text-xs">#{o.mozopost_order_id}</div>
-                          <div className="text-[11px] text-[#8A9270] mt-1">Group: {o.id.slice(0, 6)}</div>
                         </TableCell>
                         <TableCell>
                           <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded border ${payClass}`}>

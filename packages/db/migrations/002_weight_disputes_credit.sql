@@ -18,9 +18,9 @@ DO $$ BEGIN CREATE TYPE credit_status AS ENUM (
   'active','frozen','suspended','removed'
 ); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
-DO $$ BEGIN CREATE TYPE credit_billing_cycle AS ENUM (
-  'daily','D1','D2','weekly','fortnightly','monthly'
-); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- NOTE: `credit_billing_cycle` was removed by 027 — a credit facility has no
+-- cycle of its own. The seller's settlement cycle (sellers.payment_cycle) is
+-- the single source of truth.
 
 -- ── ADD COURIER WEIGHT COLUMNS TO ORDERS ──────────────────────
 -- courier_charged_weight_kg: what the courier actually billed
@@ -92,7 +92,6 @@ CREATE TABLE IF NOT EXISTS credit_facilities (
   seller_id    UUID UNIQUE NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
   credit_limit DECIMAL(12,2) NOT NULL DEFAULT 0,
   status       credit_status NOT NULL DEFAULT 'active',
-  billing_cycle credit_billing_cycle NOT NULL DEFAULT 'D2',
 
   -- Risk controls
   auto_block_at_limit BOOLEAN DEFAULT true,
@@ -177,7 +176,6 @@ SELECT
   u.email,
   cf.credit_limit,
   cf.status,
-  cf.billing_cycle,
   w.balance         AS wallet_balance,
   w.credit_outstanding,
   cf.credit_limit - w.credit_outstanding AS available_credit,

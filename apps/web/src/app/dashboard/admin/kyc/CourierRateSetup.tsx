@@ -31,6 +31,10 @@ interface CourierSetup {
   courier_name: string;
   courier_code: string;
   is_enabled: boolean;
+  /** False until Super Admin has published BOTH a base and a global rate. */
+  can_enable: boolean;
+  /** Which tiers are still missing, e.g. ["base", "global"]. */
+  missing_tiers: string[];
   base: TierSlabs | null;
   global: TierSlabs | null;
   seller: TierSlabs | null;
@@ -57,6 +61,24 @@ export interface CourierDraft {
 
 type RateField = "fwdRate" | "addlRate";
 
+/** Dropdown sentinel: show and save every slab, i.e. no filter. */
+export const SLAB_FILTER_ALL = "all";
+
+/** Weight keyed as a string so it round-trips through a <select> value. */
+const slabKey = (weightKg: number): string => String(weightKg);
+
+/**
+ * The slabs a courier actually shows and saves under the current filter.
+ *
+ * With a specific weight picked, one slab is finalised across every courier —
+ * that single row is what reaches `seller_rates`, and it is all the seller sees
+ * after verification. "All" keeps the courier's full slab set.
+ */
+export function slabsFor(draft: CourierDraft, filter: string): SlabDraft[] {
+  if (filter === SLAB_FILTER_ALL) return draft.slabs;
+  return draft.slabs.filter((s) => slabKey(s.weightSlabKg) === filter);
+}
+
 const floorOf = (slab: SlabDraft, field: RateField): number =>
   field === "fwdRate" ? slab.floorFwd : slab.floorAddl;
 
@@ -67,21 +89,99 @@ export function isBelowFloor(slab: SlabDraft, field: RateField): boolean {
   return num(raw) < floorOf(slab, field);
 }
 
-/** True when every enabled courier's rates are at or above their base rate. */
-export function areDraftsValid(drafts: Record<string, CourierDraft>): boolean {
+/**
+ * True when every enabled courier's rates are at or above their base rate.
+ * Only the slabs in play under `filter` are checked — a hidden slab is not
+ * saved, so it must not block the Approve button either.
+ */
+export function areDraftsValid(
+  drafts: Record<string, CourierDraft>,
+  filter: string = SLAB_FILTER_ALL,
+): boolean {
   return Object.values(drafts)
-    .filter((d) => d.enabled && d.slabs.length > 0)
-    .every((d) =>
-      d.slabs.every((s) => !isBelowFloor(s, "fwdRate") && !isBelowFloor(s, "addlRate")),
-    );
+    .filter((d) => d.enabled)
+    .every((d) => {
+      const slabs = slabsFor(d, filter);
+      if (!slabs.length) return false;
+      return slabs.every((s) => !isBelowFloor(s, "fwdRate") && !isBelowFloor(s, "addlRate"));
+    });
 }
 
-/** Base-rate floor for an arbitrary weight — same "nearest slab up" rule as booking. */
+/**
+ * Base-rate floor for an arbitrary weight. Mirrors the server's
+ * `quoteFromSlabs` exactly — nearest slab UP, and past the largest slab an
+ * extra `addl_rate` per 0.50 kg block. A simpler "take the largest slab" rule
+ * would under-report the floor for a heavy weight, so the exec could type a
+ * value the client accepted and the API then rejected with a 422.
+ */
+const ADDL_BLOCK_KG = 0.5;
+
 function floorFor(base: TierSlabs | null, weightKg: number): { fwd: number; addl: number } {
   if (!base || !base.slabs.length) return { fwd: 0, addl: 0 };
   const sorted = [...base.slabs].sort((a, b) => num(a.weight_slab_kg) - num(b.weight_slab_kg));
+  const weight = Math.max(0, weightKg);
+
+  const matched = sorted.find((s) => num(s.weight_slab_kg) >= weight);
+  if (matched) return { fwd: num(matched.fwd_rate), addl: num(matched.addl_rate) };
+
+  const largest = sorted[sorted.length - 1];
+  const addl = num(largest.addl_rate);
+  const blocks = Math.ceil((weight - num(largest.weight_slab_kg)) / ADDL_BLOCK_KG);
+  return { fwd: num(largest.fwd_rate) + blocks * addl, addl };
+}
+
+/** Prefill for a weight that a tier has no exact row for — nearest slab up. */
+function tierValueAt(tier: TierSlabs | null, weightKg: number): { fwd: number; addl: number } | null {
+  if (!tier || !tier.slabs.length) return null;
+  const sorted = [...tier.slabs].sort((a, b) => num(a.weight_slab_kg) - num(b.weight_slab_kg));
   const match = sorted.find((s) => num(s.weight_slab_kg) >= weightKg) ?? sorted[sorted.length - 1];
   return { fwd: num(match.fwd_rate), addl: num(match.addl_rate) };
+}
+
+/**
+ * Every weight Super Admin has published a Global Rate for, across all couriers.
+ * The dropdown is built from the global tier because that is the sell-price
+ * ladder the exec works from; base is added alongside it and only supplies the
+ * floor.
+ */
+function globalSlabOptions(couriers: CourierSetup[]): number[] {
+  const seen = new Set<number>();
+  for (const c of couriers) {
+    for (const s of c.global?.slabs ?? []) seen.add(num(s.weight_slab_kg));
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+/**
+ * Guarantees every enabled courier has a row at `weightKg`, so picking a slab
+ * shows and prices it for ALL couriers — not just the ones whose global ladder
+ * happens to contain that exact weight. A synthesised row prefills from the
+ * seller's own rate, else global, else base, and is floored at base.
+ */
+function ensureSlab(
+  draft: CourierDraft,
+  setup: CourierSetup | undefined,
+  weightKg: number,
+): CourierDraft {
+  if (draft.slabs.some((s) => s.weightSlabKg === weightKg)) return draft;
+
+  const floor = floorFor(setup?.base ?? null, weightKg);
+  const source =
+    tierValueAt(setup?.seller ?? null, weightKg) ??
+    tierValueAt(setup?.global ?? null, weightKg) ??
+    tierValueAt(setup?.base ?? null, weightKg) ?? { fwd: floor.fwd, addl: floor.addl };
+
+  const row: SlabDraft = {
+    weightSlabKg: weightKg,
+    fwdRate: Math.max(source.fwd, floor.fwd).toString(),
+    addlRate: Math.max(source.addl, floor.addl).toString(),
+    floorFwd: floor.fwd,
+    floorAddl: floor.addl,
+  };
+  return {
+    ...draft,
+    slabs: [...draft.slabs, row].sort((a, b) => a.weightSlabKg - b.weightSlabKg),
+  };
 }
 
 /** Prefill order: the seller's own rate, else global, else the base rate. */
@@ -101,7 +201,9 @@ function buildDraft(c: CourierSetup): CourierDraft {
 
   return {
     courierId: c.courier_id,
-    enabled: c.is_enabled,
+    // A courier with no base/global rate can never start on, whatever the
+    // access row says — the API refuses to save it anyway.
+    enabled: c.is_enabled && c.can_enable,
     codChargeFixed: num(source?.cod_charge_fixed),
     codChargePct: num(source?.cod_charge_pct),
     slabs: slabs.sort((a, b) => a.weightSlabKg - b.weightSlabKg),
@@ -113,13 +215,24 @@ interface Props {
   /** Lifted so the parent can save on "Activate & Onboard Seller". */
   drafts: Record<string, CourierDraft>;
   onDraftsChange: (next: Record<string, CourierDraft>) => void;
+  /** `SLAB_FILTER_ALL` or a weight key — lifted so the parent saves the same set. */
+  slabFilter: string;
+  onSlabFilterChange: (next: string) => void;
 }
 
-export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
+export function CourierRateSetup({
+  sellerId,
+  drafts,
+  onDraftsChange,
+  slabFilter,
+  onSlabFilterChange,
+}: Props) {
   const [couriers, setCouriers] = useState<CourierSetup[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const slabOptions = useMemo(() => globalSlabOptions(couriers), [couriers]);
 
   useEffect(() => {
     if (!sellerId) return;
@@ -138,7 +251,9 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
         for (const c of list) next[c.courier_id] = buildDraft(c);
         onDraftsChange(next);
         setExpanded(
-          Object.fromEntries(list.filter((c) => c.is_enabled).map((c) => [c.courier_id, true])),
+          Object.fromEntries(
+            list.filter((c) => c.is_enabled && c.can_enable).map((c) => [c.courier_id, true]),
+          ),
         );
       } catch (err) {
         if (!cancelled) setError(apiErrorMessage(err));
@@ -154,6 +269,28 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sellerId]);
 
+  /**
+   * Picking a weight must show it for EVERY courier, even one whose global
+   * ladder has no row at that exact weight — otherwise the exec could not price
+   * it there. Synthesise the missing rows once, when the filter changes.
+   */
+  function selectSlab(next: string) {
+    onSlabFilterChange(next);
+    if (next === SLAB_FILTER_ALL) return;
+    const weightKg = Number(next);
+    if (!Number.isFinite(weightKg)) return;
+
+    const byCourier = Object.fromEntries(couriers.map((c) => [c.courier_id, c]));
+    let changed = false;
+    const patched: Record<string, CourierDraft> = {};
+    for (const [id, draft] of Object.entries(drafts)) {
+      const grown = ensureSlab(draft, byCourier[id], weightKg);
+      if (grown !== draft) changed = true;
+      patched[id] = grown;
+    }
+    if (changed) onDraftsChange(patched);
+  }
+
   const byId = useMemo(
     () => Object.fromEntries(couriers.map((c) => [c.courier_id, c])),
     [couriers],
@@ -163,35 +300,43 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
     onDraftsChange({ ...drafts, [courierId]: { ...drafts[courierId], ...patchObj } });
   }
 
-  function patchSlab(courierId: string, index: number, patchObj: Partial<SlabDraft>) {
+  // Slabs are addressed by WEIGHT, not by position. The filter renders a subset,
+  // so a row's index on screen no longer matches its index in `draft.slabs` —
+  // keying by weight keeps edits landing on the right row either way.
+  function patchSlab(courierId: string, weightKg: number, patchObj: Partial<SlabDraft>) {
     const draft = drafts[courierId];
     if (!draft) return;
     patch(courierId, {
-      slabs: draft.slabs.map((s, i) => (i === index ? { ...s, ...patchObj } : s)),
+      slabs: draft.slabs.map((s) => (s.weightSlabKg === weightKg ? { ...s, ...patchObj } : s)),
     });
   }
 
+  const slabAt = (courierId: string, weightKg: number): SlabDraft | undefined =>
+    drafts[courierId]?.slabs.find((s) => s.weightSlabKg === weightKg);
+
   /** Steps a rate by ₹1 and never goes under the base-rate floor. */
-  function step(courierId: string, index: number, field: RateField, delta: number) {
-    const slab = drafts[courierId]?.slabs[index];
+  function step(courierId: string, weightKg: number, field: RateField, delta: number) {
+    const slab = slabAt(courierId, weightKg);
     if (!slab) return;
     const floor = floorOf(slab, field);
     const next = Math.max(floor, Math.round((num(slab[field]) + delta) * 100) / 100);
-    patchSlab(courierId, index, { [field]: next.toString() } as Partial<SlabDraft>);
+    patchSlab(courierId, weightKg, { [field]: next.toString() } as Partial<SlabDraft>);
   }
 
   /** Normalises "099" → "99" and snaps anything under the floor back up. */
-  function commit(courierId: string, index: number, field: RateField) {
-    const slab = drafts[courierId]?.slabs[index];
+  function commit(courierId: string, weightKg: number, field: RateField) {
+    const slab = slabAt(courierId, weightKg);
     if (!slab) return;
     const floor = floorOf(slab, field);
     const next = Math.max(floor, num(slab[field]));
-    patchSlab(courierId, index, { [field]: next.toString() } as Partial<SlabDraft>);
+    patchSlab(courierId, weightKg, { [field]: next.toString() } as Partial<SlabDraft>);
   }
 
   function toggleCourier(courierId: string) {
     const draft = drafts[courierId];
     if (!draft) return;
+    // Locked until Super Admin publishes the base + global rate for it.
+    if (!byId[courierId]?.can_enable) return;
     const enabled = !draft.enabled;
     patch(courierId, { enabled });
     setExpanded((prev) => ({ ...prev, [courierId]: enabled }));
@@ -232,15 +377,42 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
 
   return (
     <div className="flex flex-col gap-[10px]">
+      {/* Global slab filter — pick one weight and price it across every courier */}
+      {slabOptions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[10px] bg-[#faf4e6] border border-[#eadfc8] rounded-[10px] px-[13px] py-[10px]">
+          <span className="text-[11.5px] font-semibold text-[#6b7556] shrink-0">Weight slab</span>
+          <select
+            value={slabFilter}
+            onChange={(e) => selectSlab(e.target.value)}
+            className="nb-input cursor-pointer text-[12.5px] font-semibold py-[5px] px-[9px] min-w-[130px]"
+          >
+            <option value={SLAB_FILTER_ALL}>All slabs</option>
+            {slabOptions.map((w) => (
+              <option key={w} value={slabKey(w)}>
+                {w} kg
+              </option>
+            ))}
+          </select>
+          <span className="text-[11px] text-[#8a9270] leading-snug">
+            {slabFilter === SLAB_FILTER_ALL
+              ? "Every courier's full slab ladder is shown and saved."
+              : `Only the ${slabFilter} kg slab is shown for each courier — and only that slab is saved for this seller.`}
+          </span>
+        </div>
+      )}
+
       {couriers.map((c) => {
         const draft = drafts[c.courier_id];
         if (!draft) return null;
         const theme = courierTheme(c.courier_code, c.courier_name);
+        const visible = slabsFor(draft, slabFilter);
         const isOpen = Boolean(expanded[c.courier_id]) && draft.enabled;
-        const hasRates = draft.slabs.length > 0;
+        const hasRates = visible.length > 0;
+        /** Super Admin has not published base + global yet — toggle stays off. */
+        const locked = !c.can_enable;
         const hasError =
           draft.enabled &&
-          draft.slabs.some((s) => isBelowFloor(s, "fwdRate") || isBelowFloor(s, "addlRate"));
+          visible.some((s) => isBelowFloor(s, "fwdRate") || isBelowFloor(s, "addlRate"));
 
         return (
           <div
@@ -248,9 +420,11 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
             className={`border rounded-[11px] p-[12px] transition-colors ${
               hasError
                 ? "bg-white border-[#b4623f] shadow-sm"
-                : draft.enabled
-                  ? "bg-white border-[#546b41] shadow-sm"
-                  : "bg-[#faf4e6] border-[#eadfc8]"
+                : locked
+                  ? "bg-[#f6f2e8] border-[#e7e0cf] opacity-70"
+                  : draft.enabled
+                    ? "bg-white border-[#546b41] shadow-sm"
+                    : "bg-[#faf4e6] border-[#eadfc8]"
             }`}
           >
             <div className="flex items-center gap-[11px]">
@@ -261,19 +435,26 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                 {theme.code}
               </span>
               <div className="flex-1 min-w-0">
-                <div className="text-[13.5px] font-semibold text-[#2f3a22] truncate">
-                  {c.courier_name}
+                <div className="flex items-center gap-[6px]">
+                  <span className="text-[13.5px] font-semibold text-[#2f3a22] truncate">
+                    {c.courier_name}
+                  </span>
+                  {locked && (
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-[#a59a7e] bg-white border border-[#e2d4b8] rounded-[5px] px-[5px] py-[2px] shrink-0">
+                      🔒 locked
+                    </span>
+                  )}
                 </div>
                 <div
                   className={`text-[11px] mt-[1px] ${hasError ? "text-[#b4623f] font-semibold" : "text-[#8a9270]"}`}
                 >
                   {hasError
                     ? "Rate is below the base rate — fix before activating"
-                    : !hasRates
-                      ? "No rates configured by Super Admin"
+                    : locked
+                      ? `Super Admin has not set the ${c.missing_tiers.join(" & ")} rate`
                       : c.seller
-                        ? `Custom rate set · ${draft.slabs.length} slab(s)`
-                        : `Global rate · ${draft.slabs.length} slab(s)`}
+                        ? `Custom rate set · ${visible.length} slab(s)`
+                        : `Global rate · ${visible.length} slab(s)`}
                 </div>
               </div>
 
@@ -291,23 +472,35 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
 
               <div
                 onClick={() => toggleCourier(c.courier_id)}
-                title={draft.enabled ? "Disable this courier" : "Enable this courier"}
-                className={`w-[42px] h-[24px] rounded-full p-[3px] cursor-pointer transition-colors relative shrink-0 ${
-                  draft.enabled ? "bg-[#546b41]" : "bg-[#d8cbae]"
+                aria-disabled={locked}
+                title={
+                  locked
+                    ? `Cannot be enabled — Super Admin has not set the ${c.missing_tiers.join(" & ")} rate for ${c.courier_name}`
+                    : draft.enabled
+                      ? "Disable this courier"
+                      : "Enable this courier"
+                }
+                className={`w-[42px] h-[24px] rounded-full p-[3px] transition-colors relative shrink-0 ${
+                  locked
+                    ? "bg-[#e0d8c6] cursor-not-allowed"
+                    : draft.enabled
+                      ? "bg-[#546b41] cursor-pointer"
+                      : "bg-[#d8cbae] cursor-pointer"
                 }`}
               >
                 <span
-                  className={`absolute top-[3px] w-[18px] h-[18px] bg-white rounded-full transition-all ${
-                    draft.enabled ? "left-[21px]" : "left-[3px]"
-                  }`}
+                  className={`absolute top-[3px] w-[18px] h-[18px] rounded-full transition-all ${
+                    locked ? "bg-[#f3eee2]" : "bg-white"
+                  } ${draft.enabled ? "left-[21px]" : "left-[3px]"}`}
                 />
               </div>
             </div>
 
-            {draft.enabled && !hasRates && (
+            {locked && (
               <div className="mt-[10px] pt-[10px] border-t border-dashed border-[#e2d4b8] text-[11.5px] text-[#a9842e]">
-                ⚠ Super Admin has not set a Global Rate for this courier — enable it once rates
-                exist, otherwise bookings will fail.
+                🔒 Set this courier&apos;s {c.missing_tiers.join(" and ")} rate in Super Admin →{" "}
+                {c.missing_tiers.includes("base") ? "Base Rate" : "Global Rate"} first. Until then it
+                cannot be given to any seller.
               </div>
             )}
 
@@ -333,7 +526,7 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                     <span>Add. ₹ / 0.50 kg</span>
                   </div>
                   <div className="divide-y divide-[#f0e8d6]">
-                    {draft.slabs.map((slab, i) => (
+                    {visible.map((slab) => (
                       <div
                         key={slab.weightSlabKg}
                         className="grid grid-cols-[64px_1fr_1fr] gap-2 px-[10px] py-[8px] items-start"
@@ -350,7 +543,7 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                             <div key={field} className="flex flex-col gap-[3px]">
                               <div className="flex items-center gap-[5px]">
                                 <span
-                                  onClick={() => step(c.courier_id, i, field, -1)}
+                                  onClick={() => step(c.courier_id, slab.weightSlabKg, field, -1)}
                                   className={`w-[22px] h-[22px] rounded-[6px] border flex items-center justify-center text-[14px] select-none transition-colors ${
                                     atFloor
                                       ? "border-[#eadfc8] text-[#d8cbae] cursor-not-allowed"
@@ -368,11 +561,11 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                                   step="0.01"
                                   value={slab[field]}
                                   onChange={(e) =>
-                                    patchSlab(c.courier_id, i, {
+                                    patchSlab(c.courier_id, slab.weightSlabKg, {
                                       [field]: e.target.value,
                                     } as Partial<SlabDraft>)
                                   }
-                                  onBlur={() => commit(c.courier_id, i, field)}
+                                  onBlur={() => commit(c.courier_id, slab.weightSlabKg, field)}
                                   className={`w-full min-w-[54px] text-center font-mono-nb text-[13px] font-bold rounded-[6px] py-[3px] outline-none transition-colors ${
                                     invalid
                                       ? "text-[#b4623f] bg-[#fdf3ef] border border-[#b4623f]"
@@ -380,7 +573,7 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
                                   }`}
                                 />
                                 <span
-                                  onClick={() => step(c.courier_id, i, field, 1)}
+                                  onClick={() => step(c.courier_id, slab.weightSlabKg, field, 1)}
                                   className="w-[22px] h-[22px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:border-[#d8cbae] select-none"
                                   title="Increase"
                                 >
@@ -440,15 +633,25 @@ export function CourierRateSetup({ sellerId, drafts, onDraftsChange }: Props) {
 }
 
 /** Turns the drafts into the POST /admin/seller-rates/:sellerId body. */
-export function buildSellerRatesPayload(drafts: Record<string, CourierDraft>) {
+/**
+ * What actually reaches `seller_rates`. With a weight picked in the slab filter,
+ * ONE slab is finalised per courier and nothing else is written — that single
+ * row is the whole rate card the seller sees after verification.
+ */
+export function buildSellerRatesPayload(
+  drafts: Record<string, CourierDraft>,
+  filter: string = SLAB_FILTER_ALL,
+) {
   return {
     couriers: Object.values(drafts)
-      .filter((d) => d.enabled && d.slabs.length > 0)
-      .map((d) => ({
-        courierId: d.courierId,
-        codChargeFixed: d.codChargeFixed,
-        codChargePct: d.codChargePct,
-        slabs: d.slabs.map((s) => ({
+      .filter((d) => d.enabled)
+      .map((d) => ({ draft: d, slabs: slabsFor(d, filter) }))
+      .filter(({ slabs }) => slabs.length > 0)
+      .map(({ draft, slabs }) => ({
+        courierId: draft.courierId,
+        codChargeFixed: draft.codChargeFixed,
+        codChargePct: draft.codChargePct,
+        slabs: slabs.map((s) => ({
           weightSlabKg: s.weightSlabKg,
           // Never let a below-floor value leave the client; the API validates too.
           fwdRate: Math.max(s.floorFwd, num(s.fwdRate)),

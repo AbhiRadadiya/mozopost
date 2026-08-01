@@ -14,8 +14,6 @@ import { CourierRateGroup } from "@/components/rates/types";
 
 export default function SellerRateCardsPage() {
   const [rates, setRates] = useState<CourierRateGroup[]>([]);
-  const [gstPercent, setGstPercent] = useState(18);
-  const [includeGst, setIncludeGst] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -24,7 +22,6 @@ export default function SellerRateCardsPage() {
     try {
       const { data } = await api.get("/rates/my-rates");
       setRates(data.rates || []);
-      if (typeof data.gstPercent === "number") setGstPercent(data.gstPercent);
       setError("");
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -55,9 +52,6 @@ export default function SellerRateCardsPage() {
       <SellerRateCard
         rates={rates}
         loading={loading}
-        gstPercent={gstPercent}
-        includeGst={includeGst}
-        onIncludeGstChange={setIncludeGst}
         emptyText="No rates assigned to your account yet."
       />
     </div>

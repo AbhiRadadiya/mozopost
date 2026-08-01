@@ -13,7 +13,7 @@
  */
 
 import { Fragment, useState } from "react";
-import { CourierRateGroup, applyGst, money, num } from "./types";
+import { CourierRateGroup, money, num } from "./types";
 
 const COURIER_THEMES: Record<string, { bg: string; code: string }> = {
   ekart: { bg: "#546b41", code: "EK" },
@@ -45,9 +45,6 @@ interface RateTableProps {
   onEdit?: (group: CourierRateGroup) => void;
   /** Pass to show a Delete button per courier. */
   onDelete?: (group: CourierRateGroup) => void;
-  /** GST % applied to displayed rates when `includeGst` is true. */
-  gstPercent?: number;
-  includeGst?: boolean;
   emptyText?: string;
 }
 
@@ -56,8 +53,6 @@ export function RateTable({
   loading = false,
   onEdit,
   onDelete,
-  gstPercent = 0,
-  includeGst = false,
   emptyText = "No rates configured yet.",
 }: RateTableProps) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -65,7 +60,8 @@ export function RateTable({
   const colCount = 4 + (showActions ? 1 : 0);
 
   const toggle = (id: string) => setOpen((prev) => ({ ...prev, [id]: !prev[id] }));
-  const fmt = (v: string | number) => money(applyGst(v, gstPercent, includeGst));
+  // Rates are stored GST-inclusive — shown exactly as configured.
+  const fmt = (v: string | number) => money(v);
 
   return (
     <div className="bg-white border border-[#E2D4B8] rounded-[14px] shadow-sm overflow-hidden">

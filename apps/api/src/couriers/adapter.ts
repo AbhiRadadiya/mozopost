@@ -32,6 +32,7 @@ export interface BookingInput {
   cod_amount: number;
   declared_value: number;
   items?: Array<{ name: string; sku: string; quantity: number; price: number }>;
+  is_reverse?: boolean;
 }
 
 export interface BookingResult {
@@ -73,22 +74,35 @@ export class CourierAdapter {
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
+        const whAddress = { 
+          name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '').substring(0, 20)}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 20)}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
+          phone: input.originPhone || '9999999999', 
+          address_line1: input.originAddress || 'Warehouse', 
+          city: input.originCity || 'City', 
+          state: input.originState || 'State', 
+          pincode: input.originPincode, 
+          country: 'India' 
+        };
+        const custAddress = { 
+          name: input.customer.name, 
+          phone: input.customer.phone, 
+          address_line1: input.shipping_address.address_line_1, 
+          address_line2: input.shipping_address.address_line_2,
+          city: input.shipping_address.city, 
+          state: input.shipping_address.state, 
+          pincode: input.shipping_address.postal_code, 
+          country: 'India' 
+        };
+
         const unifiedOrder: UnifiedOrderData = {
           order_id: input.mozopostOrderId || input.orderId,
           payment_mode: input.payment_mode === 'cod' ? 'COD' : 'PREPAID',
           cod_amount: input.cod_amount,
           total_value: input.declared_value,
           dimensions: { length: 10, width: 10, height: 10, weight: Math.round(input.package.weight * 1000) },
-          pickup_address: { 
-            name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '').substring(0, 20)}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 20)}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
-            phone: input.originPhone || '9999999999', 
-            address_line1: input.originAddress || 'Warehouse', 
-            city: input.originCity || 'City', 
-            state: input.originState || 'State', 
-            pincode: input.originPincode, 
-            country: 'India' 
-          },
-          delivery_address: { name: input.customer.name, phone: input.customer.phone, address_line1: input.shipping_address.address_line_1, city: input.shipping_address.city, state: input.shipping_address.state, pincode: input.shipping_address.postal_code, country: 'India' },
+          pickup_address: input.is_reverse ? custAddress : whAddress,
+          delivery_address: input.is_reverse ? whAddress : custAddress,
+          ...(input.is_reverse ? { is_reverse: true } : {}),
           items: input.items && input.items.length 
             ? input.items 
             : [{ name: `Order ${input.mozopostOrderId || input.orderId}`, sku: 'SKU001', quantity: 1, price: input.declared_value }]

@@ -10,7 +10,6 @@ import { ndrRouter } from './ndr/routes';
 import { couriersRouter, adminRouter, superAdminRouter } from './admin/routes';
 import { webhooksRouter } from './webhooks/routes';
 import { weightDisputesRouter, adminWeightDisputesRouter } from './weight-disputes/routes';
-import { creditRouter, adminCreditRouter } from './credit/routes';
 import { rolesRouter, staffRouter } from './staff/routes';
 import { reportsRouter } from './reports/routes';
 import { pickupsRouter, adminPickupsRouter } from './pickups/routes';
@@ -31,6 +30,7 @@ import { shopifyAppRouter } from './shopify-app/routes';
 import { paymentsRouter } from './payments/routes';
 import { adminRatesRouter, sellerRatesRouter, superAdminRatesRouter } from './rates/routes';
 import { sellerRateSetupRouter } from './rates/seller-rate-setup';
+import { returnsRouter } from './returns/routes';
 import { pool } from './db/pool';
 import path from 'path';
 
@@ -76,7 +76,6 @@ app.use('/api/v1/wallet',                  walletRouter);
 app.use('/api/v1/ndr',                     ndrRouter);
 app.use('/api/v1/pickups',                 pickupsRouter);
 app.use('/api/v1/weight-disputes',         weightDisputesRouter);
-app.use('/api/v1/credit',                  creditRouter);
 app.use('/api/v1/reports',                 reportsRouter);
 app.use('/api/v1/referrals',               referralRouter);
 app.use('/api/v1/future-cod',              futureCodRouter);
@@ -91,6 +90,7 @@ app.use('/api/v1/upload',                  uploadRouter);
 app.use('/api/v1/shopify-app',             shopifyAppRouter);
 app.use('/api/v1/payments',                paymentsRouter);
 app.use('/api/v1/rates',                   sellerRatesRouter);
+app.use('/api/v1/returns',                 returnsRouter);
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 // ── Shared ────────────────────────────────────────────────────
@@ -100,7 +100,6 @@ app.use('/api/v1/webhooks',                webhooksRouter);
 // ── Master Admin ──────────────────────────────────────────────
 app.use('/api/v1/admin',                   adminRouter);
 app.use('/api/v1/admin/weight-disputes',   adminWeightDisputesRouter);
-app.use('/api/v1/admin/credit',            adminCreditRouter);
 app.use('/api/v1/admin/staff',             staffRouter);
 app.use('/api/v1/admin/pickups',           adminPickupsRouter);
 app.use('/api/v1/admin/referrals',         adminReferralRouter);

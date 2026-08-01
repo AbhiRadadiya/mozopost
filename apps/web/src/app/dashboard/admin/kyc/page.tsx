@@ -6,24 +6,70 @@ import { Modal } from "@/components/ui/Modal";
 import {
   CourierDraft,
   CourierRateSetup,
+  SLAB_FILTER_ALL,
   areDraftsValid,
   buildSellerRatesPayload,
+  slabsFor,
 } from "./CourierRateSetup";
 
-/** Matches the payment_cycle values the API accepts. */
+/**
+ * Cycles an admin can pick during onboarding — the daily range D+1…D+7 first,
+ * Weekly last. Must stay in step with SELECTABLE_PAYMENT_CYCLES on the API,
+ * which rejects anything outside its own list.
+ */
 const PAYMENT_CYCLES = [
-  { id: "D1", label: "Daily (D+1)" },
-  { id: "D2", label: "Daily (D+2)" },
-  { id: "D3", label: "Daily (D+3)" },
+  { id: "D1", label: "D+1" },
+  { id: "D2", label: "D+2" },
+  { id: "D3", label: "D+3" },
+  { id: "D4", label: "D+4" },
+  { id: "D5", label: "D+5" },
+  { id: "D6", label: "D+6" },
+  { id: "D7", label: "D+7" },
   { id: "weekly", label: "Weekly" },
-  { id: "custom", label: "Custom" },
 ] as const;
 
-/** Legacy rows stored 'Weekly'/'WEEKLY' — normalise so the pill selects. */
-function normalisePaymentCycle(raw?: string | null): string {
-  if (!raw) return "weekly";
-  const match = PAYMENT_CYCLES.find((c) => c.id.toLowerCase() === raw.toLowerCase());
-  return match ? match.id : "weekly";
+/**
+ * Every value the API accepts. 'custom' is intentionally not offered as a pill
+ * any more, but it stays recognised here so a seller already on 'custom' keeps
+ * that value instead of being silently rewritten on the next save.
+ */
+const KNOWN_PAYMENT_CYCLES = [...PAYMENT_CYCLES.map((c) => c.id), "custom"] as const;
+
+/**
+ * How the seller pays for freight. Only Wallet is wired into booking today —
+ * Billing is selectable-but-inert on purpose, so an exec cannot pick a mode
+ * that would quietly behave like the other one.
+ */
+const BILLING_MODES = [
+  {
+    id: "wallet",
+    label: "Wallet System",
+    hint: "Prepaid — freight is debited from the wallet at booking. Shipping stops when the balance runs out.",
+    active: true,
+  },
+  {
+    id: "billing",
+    label: "Billing (Postpaid)",
+    hint: "Ship now, settle on the billing cycle. Not active yet — wallet rules still apply.",
+    active: false,
+  },
+] as const;
+
+/**
+ * Which pill starts selected.
+ *
+ * A seller who has been through KYC has their own cycle on
+ * `sellers.payment_cycle`. Until then it is NULL, and the platform default
+ * (Super Admin → Global Settings) is pre-selected — so approving without
+ * touching this step pins that default to the seller.
+ */
+function resolvePaymentCycle(
+  sellerCycle: string | null | undefined,
+  platformDefault: string,
+): string {
+  if (!sellerCycle) return platformDefault;
+  const match = KNOWN_PAYMENT_CYCLES.find((c) => c.toLowerCase() === sellerCycle.toLowerCase());
+  return match ?? platformDefault;
 }
 
 interface StaffOption {
@@ -42,16 +88,22 @@ export default function KycPage() {
   const [selectedSeller, setSelectedSeller] = useState<any>(null);
   const [pendingAction, setPendingAction] = useState<"approve" | "reject" | "hold" | null>(null);
   const [staff, setStaff] = useState<StaffOption[]>([]);
+  /** Super Admin → Global Settings → default_payment_cycle. */
+  const [platformCycle, setPlatformCycle] = useState<string>("D2");
 
   // Onboard & Approve modal state
   const [kycDocs, setKycDocs] = useState<Record<string, boolean>>({});
-  const [paymentCycle, setPaymentCycle] = useState<string>("weekly");
-  const [creditLimit, setCreditLimit] = useState<number>(0);
-  const [autoRecoverCod, setAutoRecoverCod] = useState<boolean>(true);
+  const [paymentCycle, setPaymentCycle] = useState<string>("D2");
+  const [billingMode, setBillingMode] = useState<string>("wallet");
   const [isPrime, setIsPrime] = useState<boolean>(false);
   const [accountManager, setAccountManager] = useState<string>("");
   const [salesManager, setSalesManager] = useState<string>("");
   const [rateDrafts, setRateDrafts] = useState<Record<string, CourierDraft>>({});
+  /**
+   * Global weight-slab filter for step ③. `SLAB_FILTER_ALL` keeps every slab;
+   * a weight finalises just that one slab across all couriers.
+   */
+  const [slabFilter, setSlabFilter] = useState<string>(SLAB_FILTER_ALL);
 
   // Reject modal state
   const [rejectReason, setRejectReason] = useState("");
@@ -59,11 +111,15 @@ export default function KycPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [{ data: mData }, staffRes] = await Promise.all([
+      const [{ data: mData }, staffRes, defaultsRes] = await Promise.all([
         api.get("/admin/merchants"),
         api.get("/admin/staff").catch(() => ({ data: { staff: [] } })),
+        api.get("/admin/platform-defaults").catch(() => ({ data: {} })),
       ]);
       setMerchants(mData.merchants || []);
+      if (defaultsRes.data?.defaultPaymentCycle) {
+        setPlatformCycle(defaultsRes.data.defaultPaymentCycle);
+      }
       setStaff(
         (staffRes.data.staff || []).map((s: any) => ({
           id: s.id,
@@ -90,11 +146,11 @@ export default function KycPage() {
   const displayList = activeTab === "Pending" ? pending : activeTab === "Approved" ? approved : rejected;
 
   const enabledCourierCount = Object.values(rateDrafts).filter(
-    (d) => d.enabled && d.slabs.length > 0,
+    (d) => d.enabled && slabsFor(d, slabFilter).length > 0,
   ).length;
   const allDocsVerified = Object.values(kycDocs).filter(Boolean).length === 4;
   /** False while any seller rate sits below its base-rate floor. */
-  const ratesValid = areDraftsValid(rateDrafts);
+  const ratesValid = areDraftsValid(rateDrafts, slabFilter);
   const canApprove = allDocsVerified && enabledCourierCount > 0 && ratesValid;
 
   async function handleApprove() {
@@ -103,14 +159,16 @@ export default function KycPage() {
     setError("");
     try {
       // 1. Seller rates + courier access (validated against base rates server-side)
-      await api.post(`/admin/seller-rates/${selectedSeller.id}`, buildSellerRatesPayload(rateDrafts));
+      await api.post(
+        `/admin/seller-rates/${selectedSeller.id}`,
+        buildSellerRatesPayload(rateDrafts, slabFilter),
+      );
 
       // 2. KYC verdict + commercial terms
       await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
         kycStatus: "verified",
         paymentCycle,
-        creditLimit,
-        autoRecoverCod,
+        billingMode,
         isPrime,
         accountManagerId: accountManager || null,
         salesManagerId: salesManager || null,
@@ -155,8 +213,7 @@ export default function KycPage() {
       await api.patch(`/admin/merchants/${selectedSeller.id}/kyc`, {
         kycStatus: "submitted",
         paymentCycle,
-        creditLimit,
-        autoRecoverCod,
+        billingMode,
         isPrime,
         accountManagerId: accountManager || null,
         salesManagerId: salesManager || null,
@@ -174,9 +231,9 @@ export default function KycPage() {
     setSelectedSeller(seller);
     setKycDocs({});
     setRateDrafts({});
-    setPaymentCycle(normalisePaymentCycle(seller.payment_cycle));
-    setCreditLimit(Number(seller.credit_limit) || 0);
-    setAutoRecoverCod(seller.auto_recover_cod !== false);
+    setSlabFilter(SLAB_FILTER_ALL);
+    setPaymentCycle(resolvePaymentCycle(seller.payment_cycle, platformCycle));
+    setBillingMode(seller.billing_mode === "billing" ? "billing" : "wallet");
     setIsPrime(seller.is_prime === true);
     setAccountManager(seller.account_manager_id || "");
     setSalesManager(seller.sales_manager_id || "");
@@ -369,11 +426,11 @@ export default function KycPage() {
       >
         {/* progress checklist strip */}
         <div className="flex gap-[6px] px-[24px] py-[14px] border-b border-[#EADFC8] shrink-0 bg-[#FAF4E6] overflow-x-auto">
-          {["KYC", "Cycle", "Wallet", "Courier & Rate"].map((step, i) => {
+          {["KYC", "Cycle", "Billing", "Courier & Rate"].map((step, i) => {
             let done = false;
             if (step === "KYC") done = allDocsVerified;
             if (step === "Cycle") done = !!paymentCycle;
-            if (step === "Wallet") done = true;
+            if (step === "Billing") done = !!billingMode;
             if (step === "Courier & Rate") done = enabledCourierCount > 0;
 
             return (
@@ -414,35 +471,84 @@ export default function KycPage() {
           </div>
 
           {/* 2. Payment cycle */}
-          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">② Payment / Settlement Cycle</div>
+          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[4px]">② Payment / Settlement Cycle</div>
+          <div className="text-[11.5px] text-[#8a9270] mb-[10px]">
+            {selectedSeller?.payment_cycle ? (
+              <>This seller already has their own cycle. Changing it saves against this seller only.</>
+            ) : (
+              <>
+                Pre-selected from the platform default (Super Admin → Global Settings). Pick a
+                different one if this seller has asked for it — it saves for this seller only.
+              </>
+            )}
+          </div>
           <div className="flex gap-[8px] flex-wrap">
-            {PAYMENT_CYCLES.map(c => (
-              <div key={c.id} onClick={() => setPaymentCycle(c.id)} className={`px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${paymentCycle === c.id ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}>
-                {c.label}
-              </div>
-            ))}
+            {PAYMENT_CYCLES.map(c => {
+              const active = paymentCycle === c.id;
+              const isPlatformDefault = c.id === platformCycle;
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => setPaymentCycle(c.id)}
+                  title={isPlatformDefault ? "Platform default" : `Set ${c.label} for this seller`}
+                  className={`flex items-center gap-[6px] px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${active ? 'bg-[#546b41] text-white border-[#546b41]' : 'bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]'}`}
+                >
+                  {c.label}
+                  {isPlatformDefault && (
+                    <span className={`text-[9px] font-bold uppercase tracking-wider ${active ? 'text-white/70' : 'text-[#a59a7e]'}`}>
+                      default
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          {/* 3. Wallet configuration */}
-          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">③ Wallet / Credit Configuration</div>
-          <div className="bg-[#faf4e6] border border-[#eadfc8] rounded-[11px] p-[15px]">
-            <div className="text-[11.5px] font-semibold text-[#6b7556] mb-[11px]">Credit line terms</div>
-            <div className="grid grid-cols-2 gap-[12px]">
-              <div className="flex items-center justify-between gap-[8px]">
-                <span className="text-[12px] text-[#6b7556]">Credit Limit (₹)</span>
-                <div className="flex items-center gap-[7px]">
-                  <span onClick={() => setCreditLimit(Math.max(0, creditLimit - 5000))} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors select-none">−</span>
-                  <input type="number" min="0" value={creditLimit} onChange={(e) => setCreditLimit(parseInt(e.target.value) || 0)} className="w-[80px] text-center font-mono-nb text-[13px] font-bold text-[#546b41] bg-transparent border-b border-[#546b41] outline-none" />
-                  <span onClick={() => setCreditLimit(creditLimit + 5000)} className="w-[24px] h-[24px] rounded-[6px] border border-[#e2d4b8] flex items-center justify-center text-[14px] cursor-pointer text-[#6b7556] hover:bg-white transition-colors select-none">+</span>
+          {/* 3. Courier access & seller rate */}
+          {/* 3. Billing system */}
+          <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[4px]">③ Billing System</div>
+          <div className="text-[11.5px] text-[#8a9270] mb-[10px]">
+            How this seller pays for freight. Saved against this seller only.
+          </div>
+          <div className="flex flex-col gap-[8px]">
+            {BILLING_MODES.map((m) => {
+              const active = billingMode === m.id;
+              return (
+                <div
+                  key={m.id}
+                  onClick={() => m.active && setBillingMode(m.id)}
+                  title={m.active ? m.hint : "Not available yet"}
+                  className={`flex items-start gap-[10px] px-[14px] py-[11px] rounded-[10px] border transition-colors ${
+                    !m.active
+                      ? "bg-[#f6f2e8] border-[#e7e0cf] opacity-60 cursor-not-allowed"
+                      : active
+                        ? "bg-[#edf0e4] border-[#546b41] cursor-pointer"
+                        : "bg-[#faf4e6] border-[#eadfc8] hover:bg-[#f2e6c4] cursor-pointer"
+                  }`}
+                >
+                  <span
+                    className={`mt-[2px] w-[16px] h-[16px] rounded-full border-[2px] shrink-0 flex items-center justify-center ${
+                      active ? "border-[#546b41]" : "border-[#c7bca0]"
+                    }`}
+                  >
+                    {active && <span className="w-[8px] h-[8px] rounded-full bg-[#546b41]" />}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-[7px]">
+                      <span className={`text-[13px] font-semibold ${active ? "text-[#2f3a22]" : "text-[#6b7556]"}`}>
+                        {m.label}
+                      </span>
+                      {!m.active && (
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-[#a59a7e] bg-white border border-[#e2d4b8] rounded-[5px] px-[5px] py-[2px]">
+                          coming soon
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#8a9270] mt-[2px]">{m.hint}</div>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center justify-between gap-[8px] col-span-2 pt-[4px] border-t border-dashed border-[#e2d4b8]">
-                <span className="text-[12px] text-[#6b7556]">Auto-recover from COD (Net-Off)</span>
-                <div onClick={() => setAutoRecoverCod(!autoRecoverCod)} className={`w-[36px] h-[20px] rounded-full p-[2px] cursor-pointer transition-colors relative ${autoRecoverCod ? 'bg-[#546b41]' : 'bg-[#d8cbae]'}`}>
-                  <span className={`absolute top-[2px] w-[16px] h-[16px] bg-white rounded-full transition-all ${autoRecoverCod ? 'left-[18px]' : 'left-[2px]'}`}></span>
-                </div>
-              </div>
-            </div>
+              );
+            })}
           </div>
 
           {/* 4. Courier access & seller rate */}
@@ -456,9 +562,11 @@ export default function KycPage() {
             sellerId={modal === "approve" ? (selectedSeller?.id ?? null) : null}
             drafts={rateDrafts}
             onDraftsChange={setRateDrafts}
+            slabFilter={slabFilter}
+            onSlabFilterChange={setSlabFilter}
           />
 
-          {/* 5. Assign managers */}
+          {/* 4. Assign managers */}
           <div className="text-[12px] text-[#546b41] uppercase tracking-[.5px] font-bold mt-[22px] mb-[10px]">
             ⑤ Assign Managers{" "}
             <span className="text-[#a59a7e] font-normal normal-case tracking-normal">(optional)</span>

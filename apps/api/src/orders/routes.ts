@@ -10,6 +10,7 @@ import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 import { CourierFactory } from '../couriers/core/CourierFactory';
 
 import { processBulkBook } from './services';
+import { creditWallet } from '../wallet/ledger';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -316,10 +317,12 @@ ordersRouter.post(
     const sellerId = sellerIdOf(req);
     const { orderIds } = z.object({ orderIds: z.array(z.string().uuid()) }).parse(req.body);
 
-    // Process bulk shipment using the shared service
-    const results = await processBulkBook(sellerId, orderIds);
-    
-    res.json({ results });
+    // Process bulk shipment using the shared service. `summary` carries the
+    // counts, what was debited and the top-up needed, so the UI can show the
+    // result without re-deriving anything from the per-order messages.
+    const { results, summary } = await processBulkBook(sellerId, orderIds);
+
+    res.json({ results, summary });
   })
 );
 
@@ -378,19 +381,12 @@ ordersRouter.post(
           );
 
           if (freightAmount > 0) {
-            const walletRes = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
-            if (walletRes.rows.length > 0) {
-              const wallet = walletRes.rows[0];
-              const currBal = parseFloat(wallet.balance);
-              const refBalAfter = currBal + freightAmount;
-              await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [refBalAfter, wallet.id]);
-              
-              await client.query(
-                `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-                 VALUES ($1,'credit',$2,$3,$4,$5,$6)`,
-                [wallet.id, freightAmount, currBal, refBalAfter, order.id, `Refund: Shipment cancelled for ${order.mozopost_order_id}`]
-              );
-            }
+            await creditWallet(client, sellerId, {
+              amount: freightAmount,
+              type: 'refund',
+              orderId: order.id,
+              description: `Refund: shipment cancelled for ${order.mozopost_order_id}`,
+            });
           }
         });
 
@@ -602,18 +598,16 @@ ordersRouter.patch(
         `UPDATE orders SET status = 'cancelled', gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
         [order.id]
       );
-      const wallet = await client.query(`SELECT id, balance FROM wallets WHERE seller_id = $1`, [sellerId]);
-      const w = wallet.rows[0];
-      const balBefore = parseFloat(w.balance);
-      // Refund the GST-inclusive amount that was actually deducted at booking time
+      // Refund exactly what was debited at booking (GST-inclusive).
       const refundAmount = parseFloat(order.total_freight_with_gst) || parseFloat(order.total_freight) || 0;
-      const balAfter = balBefore + refundAmount;
-      await client.query(`UPDATE wallets SET balance = $1 WHERE id = $2`, [balAfter, w.id]);
-      await client.query(
-        `INSERT INTO wallet_transactions (wallet_id, type, amount, balance_before, balance_after, order_id, description)
-         VALUES ($1,'refund',$2,$3,$4,$5,$6)`,
-        [w.id, refundAmount, balBefore, balAfter, order.id, `Refund for cancelled order ${order.mozopost_order_id}`],
-      );
+      if (refundAmount > 0) {
+        await creditWallet(client, sellerId, {
+          amount: refundAmount,
+          type: 'refund',
+          orderId: order.id,
+          description: `Refund for cancelled order ${order.mozopost_order_id}`,
+        });
+      }
     });
 
     res.json({ message: 'Order cancelled and freight refunded' });

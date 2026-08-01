@@ -17,6 +17,12 @@ export interface CourierRateGroup {
   slabs: RateSlab[];
   /** Seller-facing responses only: whether this row is their own rate or the global one. */
   source?: 'seller' | 'global';
+  /**
+   * Seller-facing responses only: false when Super Admin has taken the courier
+   * down platform-wide. The row stays visible (the seller already had it) but is
+   * greyed out, marked as down, and sorted last.
+   */
+  courier_available?: boolean;
 }
 
 export interface CourierOption {
@@ -39,8 +45,3 @@ export const num = (v: string | number | null | undefined): number =>
 export const money = (v: string | number | null | undefined): string =>
   num(v).toFixed(2);
 
-/** Adds GST when the toggle is on, otherwise returns the amount unchanged. */
-export function applyGst(amount: string | number, gstPercent: number, include: boolean): number {
-  const base = num(amount);
-  return include ? Math.round(base * (1 + gstPercent / 100) * 100) / 100 : base;
-}

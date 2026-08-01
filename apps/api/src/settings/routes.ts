@@ -2,9 +2,18 @@ import { Router } from 'express';
 import { query, queryOne } from '../db/pool';
 import axios from 'axios';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import { PAYMENT_CYCLE_LABELS } from '../config/payment-cycles';
+import { PRICEABLE } from '../rates/repository';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth, requireRole('seller'));
+
+/**
+ * Upper bound for a courier's position in a seller's priority list. The list is
+ * one row per courier the seller was granted, so anything past a couple of dozen
+ * is a bad payload rather than a real ordering.
+ */
+const MAX_COURIER_PRIORITY = 999;
 
 function sellerIdOf(req: AuthedRequest): string {
   if (!req.user!.sellerId) throw new ApiError(403, 'Not a seller');
@@ -19,16 +28,59 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   const userId = req.user!.sub;
 
   const user = await queryOne(`SELECT first_name || ' ' || COALESCE(last_name, '') AS name, email, phone AS phone_number FROM users WHERE id=$1`, [userId]);
-  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address FROM sellers WHERE id=$1`, [sellerId]);
+  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address, payment_cycle FROM sellers WHERE id=$1`, [sellerId]);
+
+  // `sellers.payment_cycle = NULL` means this seller follows the platform
+  // default, so resolve it here — the seller should see the cycle that will
+  // actually apply to their settlements, not a blank.
+  const platformDefault = await queryOne<{ value: unknown }>(
+    `SELECT value FROM global_settings WHERE key = 'default_payment_cycle'`,
+  );
+  const cycleCode = seller?.payment_cycle || String(platformDefault?.value ?? 'D2');
+
+  // TPL Priorities list. Must return exactly the same couriers, in the same
+  // order, as `effectiveRatesAll` gives the rate card — two lists the seller sees
+  // side by side that must never disagree. The rule lives in `PRICEABLE` so both
+  // queries test it identically.
+  //
+  // BEFORE KYC the live set is shown (every active, priceable courier) and access
+  // rows are ignored: registration seeds them once, so reading them froze the
+  // seller's default list at their signup moment — a courier priced later, or
+  // taken down and brought back, never reached them.
+  //
+  // AFTER KYC the access rows are the authority: only what the Master Admin
+  // switched ON. A courier Super Admin has since taken down stays listed with
+  // `is_available = false` and sorts last, so the next live courier becomes
+  // position 1 while the down one sits at the bottom greyed out — hiding it made
+  // their main courier disappear with no explanation. Pre-KYC there is nothing to
+  // preserve, so a down courier is filtered out entirely.
+  const verified = seller ? (await queryOne<{ ok: boolean }>(
+    `SELECT (u.kyc_status = 'verified') AS ok
+       FROM sellers s JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+    [sellerId],
+  ))?.ok === true : false;
 
   const couriersRes = await query(
-    `SELECT c.id, c.name, c.code, COALESCE(mca.priority, c.priority) AS priority, 
-            COALESCE(mca.is_enabled, true) AS is_enabled
+    `SELECT c.id, c.name, c.code,
+            COALESCE(mca.priority, c.priority) AS priority,
+            (c.status = 'active') AS is_available,
+            c.status AS courier_status
      FROM couriers c
-     LEFT JOIN merchant_courier_access mca ON mca.courier_id = c.id AND mca.seller_id = $1
-     WHERE c.status = 'active'
-     ORDER BY priority ASC, c.name ASC`,
-    [sellerId]
+     LEFT JOIN merchant_courier_access mca
+          ON mca.courier_id = c.id AND mca.seller_id = $1
+     WHERE CASE WHEN $2::boolean
+                THEN mca.is_enabled IS TRUE
+                     AND (
+                       EXISTS (SELECT 1 FROM seller_rates sr
+                                WHERE sr.seller_id = $1 AND sr.courier_id = c.id
+                                  AND sr.is_active = true)
+                       OR EXISTS (SELECT 1 FROM global_rates g
+                                   WHERE g.courier_id = c.id AND g.is_active = true)
+                     )
+                ELSE c.status = 'active' AND ${PRICEABLE('c.id')}
+           END
+     ORDER BY is_available DESC, priority ASC, c.name ASC`,
+    [sellerId, verified]
   );
 
   res.json({
@@ -53,6 +105,12 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
       bank_account_name: seller?.bank_account_name,
       bank_account_number: seller?.bank_account_number,
       bank_ifsc: seller?.bank_ifsc,
+    },
+    settlement: {
+      payment_cycle: cycleCode,
+      payment_cycle_label: PAYMENT_CYCLE_LABELS[cycleCode] ?? cycleCode,
+      /** true when it comes from the platform default rather than a negotiated cycle. */
+      is_platform_default: !seller?.payment_cycle,
     },
     couriers: couriersRes,
     auto_allocate_courier: seller?.auto_allocate_courier,
@@ -188,6 +246,16 @@ settingsRouter.patch('/billing', ah(async (req: AuthedRequest, res) => {
 // ─────────────────────────────────────────────────────────────────
 // PATCH Couriers
 // ─────────────────────────────────────────────────────────────────
+/**
+ * Sellers may ONLY reorder the couriers they already have access to.
+ *
+ * Who is switched on is the Master Admin's call (KYC → Courier Access & Seller
+ * Rate). Earlier this handler took `is_enabled` straight from the request body
+ * and upserted it, so a seller could POST `is_enabled: true` for a courier the
+ * sales exec had deliberately left off — or insert an access row for a courier
+ * they were never granted. Both are privilege escalation, so the write is now a
+ * priority-only UPDATE against rows that already exist and are enabled.
+ */
 settingsRouter.patch('/couriers', ah(async (req: AuthedRequest, res) => {
   const sellerId = sellerIdOf(req);
   const { auto_allocate_courier, priorities } = req.body; // priorities: [{ courier_id, priority }]
@@ -198,13 +266,30 @@ settingsRouter.patch('/couriers', ah(async (req: AuthedRequest, res) => {
 
   if (Array.isArray(priorities)) {
     for (const p of priorities) {
-      const isEnabled = p.is_enabled !== undefined ? p.is_enabled : true;
-      // Upsert into merchant_courier_access
+      // Position must be a small positive integer. Allocation sorts ascending,
+      // so a negative priority would jump a courier ahead of everything —
+      // letting a seller pin one courier to always win — and an absurd value
+      // would break the 1..n numbering the UI relies on.
+      const priority = Number(p?.priority);
+      if (
+        !p?.courier_id ||
+        !Number.isInteger(priority) ||
+        priority < 1 ||
+        priority > MAX_COURIER_PRIORITY
+      ) {
+        continue;
+      }
+      // No INSERT and no is_enabled — access itself is admin-owned. A courier
+      // that is down platform-wide keeps its stored priority so it drops back
+      // into its old slot when Super Admin brings it back up.
       await query(
-        `INSERT INTO merchant_courier_access (seller_id, courier_id, priority, is_enabled)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (seller_id, courier_id) DO UPDATE SET priority = EXCLUDED.priority, is_enabled = EXCLUDED.is_enabled`,
-        [sellerId, p.courier_id, p.priority, isEnabled]
+        `UPDATE merchant_courier_access mca
+            SET priority = $3
+          WHERE mca.seller_id = $1 AND mca.courier_id = $2 AND mca.is_enabled = true
+            AND EXISTS (
+              SELECT 1 FROM couriers c WHERE c.id = mca.courier_id AND c.status = 'active'
+            )`,
+        [sellerId, p.courier_id, priority]
       );
     }
   }

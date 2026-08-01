@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, queryOne, withTransaction } from '../db/pool';
+import { creditWallet } from '../wallet/ledger';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 
 // ── SELLER REFERRAL ROUTES (/api/v1/referrals) ─────────────────
@@ -114,15 +115,11 @@ adminReferralRouter.post('/:id/payout', ah(async (req, res) => {
       [referral.id],
     );
     // Credit to referrer wallet
-    const w = (await client.query(`SELECT id, balance FROM wallets WHERE seller_id=$1`, [referral.referrer_id])).rows[0];
-    if (w) {
-      const before = parseFloat(w.balance), after = before + pendingAmt;
-      await client.query(`UPDATE wallets SET balance=$1 WHERE id=$2`, [after, w.id]);
-      await client.query(
-        `INSERT INTO wallet_transactions (wallet_id,type,amount,balance_before,balance_after,description) VALUES ($1,'credit',$2,$3,$4,$5)`,
-        [w.id, pendingAmt, before, after, `Referral commission payout ₹${pendingAmt.toFixed(2)}`],
-      );
-    }
+    await creditWallet(client, referral.referrer_id, {
+      amount: pendingAmt,
+      type: 'credit',
+      description: `Referral commission payout ₹${pendingAmt.toFixed(2)}`,
+    });
   });
 
   res.json({ message: `₹${pendingAmt.toFixed(2)} referral commission paid and credited to wallet` });

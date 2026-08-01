@@ -6,7 +6,7 @@ import { api, apiErrorMessage } from "@/lib/api";
 const ALL_PERMISSIONS = [
   { group: "Merchants", perms: ["view_merchants","create_merchants","edit_merchants","delete_merchants","approve_merchants"] },
   { group: "Orders", perms: ["view_orders","create_orders","edit_orders","cancel_orders"] },
-  { group: "Finance", perms: ["view_wallet","adjust_wallet","export_wallet","view_credit","manage_credit","view_cod","release_cod"] },
+  { group: "Finance", perms: ["view_wallet","adjust_wallet","export_wallet","view_cod","release_cod"] },
   { group: "Disputes", perms: ["view_disputes","resolve_disputes","refund_disputes"] },
   { group: "NDR", perms: ["view_ndr","resolve_ndr"] },
   { group: "Reports", perms: ["view_reports","export_reports"] },

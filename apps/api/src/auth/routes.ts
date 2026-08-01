@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { pool, query, queryOne, withTransaction } from '../db/pool';
 import { signAccessToken, verifyAccessToken } from '../auth/jwt';
 import { ah, ApiError, requireAuth, AuthedRequest } from '../middleware';
+import { PRICEABLE } from '../rates/repository';
 
 export const authRouter = Router();
 
@@ -47,10 +48,25 @@ authRouter.post(
 
       await client.query(`INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)`, [sellerId]);
 
-      // Enable all active couriers by default for new sellers
+      // Seed the seller's courier order with every currently priceable courier —
+      // Super Admin must have published BOTH a base rate (the floor) and a global
+      // rate (the default sell price), which is what `PRICEABLE` tests.
+      //
+      // These rows are only a starting order, NOT the seller's visible set: until
+      // KYC is verified the rate card and TPL list read the live priceable set and
+      // ignore this table, so a courier priced after signup still reaches them.
+      // Once the Master Admin approves KYC, these rows become the authority.
+      //
+      // Priority is numbered 1..n rather than copied from `couriers.priority`:
+      // that column holds platform-wide values (50/68/75/90) which left every new
+      // seller with gaps, and ties when two couriers shared a number — allocation
+      // then silently fell back to "cheapest" instead of honouring an order.
       await client.query(
         `INSERT INTO merchant_courier_access (seller_id, courier_id, is_enabled, priority)
-         SELECT $1, id, true, priority FROM couriers WHERE status = 'active'`,
+         SELECT $1, c.id, true,
+                ROW_NUMBER() OVER (ORDER BY c.priority ASC, c.name ASC)
+           FROM couriers c
+          WHERE c.status = 'active' AND ${PRICEABLE('c.id')}`,
         [sellerId],
       );
 

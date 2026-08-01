@@ -33,13 +33,8 @@ ALTER TABLE sellers ADD  CONSTRAINT sellers_payment_cycle_check
 
 -- ── credit_facilities backfill ────────────────────────────────
 -- Only for sellers that have a limit on `sellers` but no facility row yet.
-INSERT INTO credit_facilities (seller_id, credit_limit, status, billing_cycle)
-SELECT s.id,
-       s.credit_limit,
-       'active',
-       CASE WHEN s.payment_cycle IN ('D1', 'D2', 'weekly')
-            THEN s.payment_cycle::text::credit_billing_cycle
-            ELSE 'D2'::credit_billing_cycle END
+INSERT INTO credit_facilities (seller_id, credit_limit, status)
+SELECT s.id, s.credit_limit, 'active'
   FROM sellers s
  WHERE COALESCE(s.credit_limit, 0) > 0
    AND NOT EXISTS (SELECT 1 FROM credit_facilities cf WHERE cf.seller_id = s.id)
