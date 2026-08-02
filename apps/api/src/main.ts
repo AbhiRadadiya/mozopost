@@ -32,6 +32,7 @@ import { paymentsRouter } from './payments/routes';
 import { adminRatesRouter, sellerRatesRouter, superAdminRatesRouter } from './rates/routes';
 import { sellerRateSetupRouter } from './rates/seller-rate-setup';
 import { returnsRouter } from './returns/routes';
+import { startStuckBookingSweeper } from './orders/stuck-booking-recovery';
 import { pool } from './db/pool';
 import path from 'path';
 
@@ -128,4 +129,9 @@ app.use(errorHandler);
 app.listen(env.PORT, () => {
   console.log(`\n🚀 Mozopost API on http://localhost:${env.PORT}`);
   console.log(`   Health: http://localhost:${env.PORT}/health\n`);
+
+  // A crash between the freight debit and the courier call leaves the seller
+  // charged for a shipment that was never booked. Sweep those up on boot and
+  // periodically — see orders/stuck-booking-recovery.ts.
+  startStuckBookingSweeper();
 });

@@ -10,6 +10,9 @@ import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 import { CourierFactory } from '../couriers/core/CourierFactory';
 
 import { processBulkBook } from './services';
+// Used only by the seller-initiated cancel paths below. Courier-side outcomes
+// (RTO, failed delivery, address issues) never refund — those arrive through
+// tracking/webhooks, which move the order's status and nothing else.
 import { creditWallet } from '../wallet/ledger';
 
 export const ordersRouter = Router();
@@ -370,15 +373,38 @@ ordersRouter.post(
           }
         }
 
-        // Refund the GST-inclusive amount that was deducted at booking time
+        // Refund the GST-inclusive amount that was deducted at booking time.
+        //
+        // This is the SELLER cancelling the shipment themselves, before the
+        // parcel is with the courier — the pickup is called off, so the freight
+        // comes back and the order returns to the queue to be shipped again.
+        // Courier-side outcomes are a different thing entirely: an RTO, a failed
+        // delivery or an address problem all mean the courier DID the work, so
+        // none of those refund anything (and none of them touch the wallet —
+        // tracking and webhooks only move the order's status).
         const freightAmount = parseFloat(order.total_freight_with_gst || order.total_freight || '0');
 
-        await withTransaction(async (client) => {
-          await client.query(
+        const refunded = await withTransaction(async (client) => {
+          // The status check above ran outside any transaction, so two
+          // overlapping cancels for the same order both passed it and both
+          // refunded the freight — the seller got paid twice for one shipment.
+          // Claiming the row here, and guarding the UPDATE on the status we
+          // expect, means only the first cancel moves money.
+          //
+          // Order locked BEFORE the wallet, matching the ship path in
+          // `orders/services.ts`, so the two can never deadlock each other.
+          const claim = await client.query<{ status: string }>(
+            `SELECT status FROM orders WHERE id = $1 AND seller_id = $2 FOR UPDATE`,
+            [order.id, sellerId],
+          );
+          if (!claim.rows.length || claim.rows[0].status !== 'booked') return false;
+
+          const upd = await client.query(
             `UPDATE orders SET status = 'unprocessed', awb_number = NULL, courier_id = NULL,
-             gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
+             gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1 AND status = 'booked'`,
             [order.id]
           );
+          if (upd.rowCount !== 1) return false;
 
           if (freightAmount > 0) {
             await creditWallet(client, sellerId, {
@@ -388,7 +414,13 @@ ordersRouter.post(
               description: `Refund: shipment cancelled for ${order.mozopost_order_id}`,
             });
           }
+          return true;
         });
+
+        if (!refunded) {
+          results.push({ orderId, success: false, message: 'Order was already cancelled' });
+          continue;
+        }
 
         results.push({ orderId, success: true, message: 'Shipment cancelled and wallet refunded' });
       } catch (err: any) {
@@ -593,11 +625,28 @@ ordersRouter.patch(
       throw new ApiError(422, `Cannot cancel order in status: ${order.status}`);
     }
 
-    await withTransaction(async (client) => {
-      await client.query(
-        `UPDATE orders SET status = 'cancelled', gst_pct = 0, total_freight_with_gst = 0 WHERE id = $1`,
+    // Seller-initiated cancel — the pickup is called off, so the freight comes
+    // back. Courier-side outcomes (RTO, failed delivery, bad address) are not
+    // this path and never refund.
+    const refunded = await withTransaction(async (client) => {
+      // Claim the row before refunding. Without this, two overlapping cancels
+      // both passed the status check above and both credited the freight back.
+      // Order is locked BEFORE the wallet, same order as the ship path.
+      const claim = await client.query<{ status: string }>(
+        `SELECT status FROM orders WHERE id = $1 AND seller_id = $2 FOR UPDATE`,
+        [order.id, sellerId],
+      );
+      if (!claim.rows.length || !['unprocessed', 'booked'].includes(claim.rows[0].status)) {
+        return false;
+      }
+
+      const upd = await client.query(
+        `UPDATE orders SET status = 'cancelled', gst_pct = 0, total_freight_with_gst = 0
+          WHERE id = $1 AND status IN ('unprocessed','booked')`,
         [order.id]
       );
+      if (upd.rowCount !== 1) return false;
+
       // Refund exactly what was debited at booking (GST-inclusive).
       const refundAmount = parseFloat(order.total_freight_with_gst) || parseFloat(order.total_freight) || 0;
       if (refundAmount > 0) {
@@ -608,7 +657,10 @@ ordersRouter.patch(
           description: `Refund for cancelled order ${order.mozopost_order_id}`,
         });
       }
+      return true;
     });
+
+    if (!refunded) throw new ApiError(422, 'Order was already cancelled');
 
     res.json({ message: 'Order cancelled and freight refunded' });
   }),

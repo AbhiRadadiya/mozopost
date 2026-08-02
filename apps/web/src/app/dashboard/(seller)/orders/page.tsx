@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { api, apiErrorMessage } from '@/lib/api';
 import { ShipResultModal, PendingShipModal, ShipResultRow, ShipResultSummary } from './ShipResultModal';
 import { AddMoneyModal } from '@/components/AddMoneyModal';
+import { notifyWalletChanged } from '@/lib/wallet-events';
 import { Snackbar, Alert, Table, TableBody, TableCell, TableContainer, TableHead, TableRow } from '@mui/material';
 import { Field, Input } from '@/components/ui';
 import { Modal } from '@/components/ui/Modal';
@@ -130,6 +131,9 @@ function ShipModal({
     setError(''); setSubmitting(true);
     try {
       const { data } = await api.post('/orders/bulk-book', { orderIds });
+      // Freight just came out of the wallet — tell the header pill, which is on
+      // every page and otherwise keeps showing the pre-shipment balance.
+      notifyWalletChanged();
       // Every outcome — all-shipped, part-shipped, KYC-blocked — goes to the
       // result modal. It is the only place that can show which orders are still
       // waiting and what a top-up would cost.
@@ -213,7 +217,9 @@ function CancelShipModal({
     setError(''); setSubmitting(true);
     try {
       const { data } = await api.post('/orders/bulk-cancel', { orderIds });
-      
+      // Cancelling refunds freight back to the wallet — refresh the header pill.
+      notifyWalletChanged();
+
       const successful = data.results.filter((r: any) => r.success).length;
       const failed = data.results.length - successful;
       
@@ -256,7 +262,7 @@ function CancelShipModal({
       >
         <div className="p-6">
           <p className="text-[14px] text-[#4A553C] mb-6">
-            Are you sure you want to cancel <strong>{orderIds.length}</strong> shipment{orderIds.length > 1 ? 's' : ''}? 
+            Are you sure you want to cancel <strong>{orderIds.length}</strong> shipment{orderIds.length > 1 ? 's' : ''}?
             The courier will be notified to cancel the pickup, and the freight charges will be immediately refunded to your wallet.
           </p>
 
@@ -709,15 +715,30 @@ export default function OrdersPage() {
   const [pendingShip, setPendingShip] = useState<ShipResultRow[]>([]);
   const [pendingOpen, setPendingOpen] = useState(false);
   const [pendingBalance, setPendingBalance] = useState(0);
+  /** Unused credit room, so the modal counts what booking can really spend. */
+  const [pendingCredit, setPendingCredit] = useState(0);
   const [retryShipping, setRetryShipping] = useState(false);
 
   /** Re-opens the pending list with a fresh wallet balance after a top-up. */
+  /**
+   * Bring back the pending-orders modal after a recharge — but only if the last
+   * run actually left orders unshipped. Nothing pending means nothing to reopen.
+   */
   async function reopenPending() {
     if (!pendingShip.length) return;
     try {
-      const { data } = await api.get('/wallet');
-      setPendingBalance(Number(data?.wallet?.balance ?? 0));
-    } catch { setPendingBalance(0); }
+      const [walletRes, creditRes] = await Promise.all([
+        api.get('/wallet'),
+        // A seller without a facility gets 404/empty here; that just means no
+        // credit room, not an error worth surfacing.
+        api.get('/credit').catch(() => ({ data: null })),
+      ]);
+      setPendingBalance(Number(walletRes.data?.wallet?.balance ?? 0));
+      setPendingCredit(Number(creditRes.data?.creditFacility?.availableCredit ?? 0));
+    } catch {
+      setPendingBalance(0);
+      setPendingCredit(0);
+    }
     setPendingOpen(true);
   }
 
@@ -726,6 +747,7 @@ export default function OrdersPage() {
     setRetryShipping(true);
     try {
       const { data } = await api.post('/orders/bulk-book', { orderIds });
+      notifyWalletChanged();
       setPendingOpen(false);
       setPendingShip([]);
       load();
@@ -827,6 +849,7 @@ export default function OrdersPage() {
         open={pendingOpen}
         pending={pendingShip}
         walletBalance={pendingBalance}
+        creditAvailable={pendingCredit}
         shipping={retryShipping}
         onClose={() => { setPendingOpen(false); setPendingShip([]); }}
         onShip={shipPending}

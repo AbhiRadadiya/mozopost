@@ -5,6 +5,22 @@ import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 import { debitWalletOrCredit, refundWalletOrCredit, InsufficientBalanceError } from '../wallet/ledger';
 
 
+/**
+ * The order was claimed by someone else (or is no longer shippable) between the
+ * pre-flight status read and the locked re-read inside the booking transaction.
+ * Thrown to abort that transaction so nothing is debited for it.
+ */
+class OrderNotBookableError extends Error {
+  constructor(public readonly currentStatus: string) {
+    super(
+      currentStatus === 'not_found'
+        ? 'Order not found'
+        : `Order is already ${currentStatus}`,
+    );
+    this.name = 'OrderNotBookableError';
+  }
+}
+
 /** Why an order did not ship — lets the UI branch without parsing messages. */
 export type BookFailReason =
   | 'kyc'          // account not verified yet
@@ -186,6 +202,25 @@ export async function processBulkBook(
 
       try {
         await withTransaction(async (client) => {
+          // Claim the ORDER before touching money. The status read above happens
+          // outside any transaction, so two overlapping runs for the same order
+          // (double-click, two tabs, a retry after a slow response) both saw
+          // 'unprocessed' and both went on to debit and book it — two AWBs with
+          // the courier and two freight charges for one shipment. Locking the
+          // row here and re-reading the status inside the transaction makes the
+          // second caller wait and then find the order already booked.
+          //
+          // Lock order FIRST, wallet SECOND — `cancelOrderCharge` below takes
+          // them in the same order, so ship and cancel can never deadlock.
+          const claim = await client.query<{ status: string }>(
+            `SELECT status FROM orders WHERE id = $1 AND seller_id = $2 FOR UPDATE`,
+            [order.id, sellerId],
+          );
+          if (!claim.rows.length) throw new OrderNotBookableError('not_found');
+          if (claim.rows[0].status !== 'unprocessed') {
+            throw new OrderNotBookableError(claim.rows[0].status);
+          }
+
           const debited = await debitWalletOrCredit(client, sellerId, {
             amount: charge,
             type: 'debit',
@@ -195,16 +230,26 @@ export async function processBulkBook(
           });
           charged = { walletPortion: debited.walletPortion, creditPortion: debited.creditPortion };
 
-          await client.query(
+          // `AND status='unprocessed'` is belt-and-braces on top of the lock.
+          const upd = await client.query(
             `UPDATE orders SET courier_id=$1, auto_allocated=true,
              base_freight=$2, cod_charge=$3, margin_applied=$4, total_freight=$5,
              billed_weight_kg=$6, gst_pct=$7, total_freight_with_gst=$8,
-             updated_at=NOW(), status='booked' WHERE id=$9`,
+             updated_at=NOW(), status='booked' WHERE id=$9 AND status='unprocessed'`,
             [rate.courierId, rate.baseFreight, rate.codCharge, rate.marginApplied,
              rate.totalFreight, billedWeight, rate.gstPct, rate.totalFreightWithGst, order.id],
           );
+          if (upd.rowCount !== 1) throw new OrderNotBookableError('booked');
         });
       } catch (walletErr) {
+        if (walletErr instanceof OrderNotBookableError) {
+          results.push({
+            orderId, shopify_order_id: shopifyOrderId, mozopost_order_id: order.mozopost_order_id,
+            success: false, reason: walletErr.currentStatus === 'not_found' ? 'not_found' : 'already',
+            message: walletErr.message,
+          });
+          continue;
+        }
         if (walletErr instanceof InsufficientBalanceError) {
           results.push({
             orderId, shopify_order_id: shopifyOrderId, mozopost_order_id: order.mozopost_order_id,

@@ -128,11 +128,21 @@ warehousesRouter.patch('/:id', ah(async (req: AuthedRequest, res) => {
   if (updates.length > 0) {
     values.push(warehouseId);
     values.push(sellerId);
-    const queryStr = `UPDATE warehouses SET ${updates.join(', ')} WHERE id = $${paramIdx++} AND seller_id = $${paramIdx}`;
-    await query(queryStr, values);
-    
+    const queryStr = `UPDATE warehouses SET ${updates.join(', ')} WHERE id = $${paramIdx++} AND seller_id = $${paramIdx} RETURNING id`;
+    const updated = await query(queryStr, values);
+
+    // The UPDATE is scoped by seller, so passing someone else's warehouse id
+    // changes nothing — but the broadcast below used to run regardless, reading
+    // the row back WITHOUT the seller filter. That let one seller push another
+    // seller's real pickup address to every courier under their OWN business
+    // name. Nothing to broadcast unless this seller actually owns the row.
+    if (!updated.length) throw new ApiError(404, 'Warehouse not found');
+
     // Broadcast the updated warehouse to couriers
-    const row = await queryOne(`SELECT * FROM warehouses WHERE id = $1`, [warehouseId]);
+    const row = await queryOne(
+      `SELECT * FROM warehouses WHERE id = $1 AND seller_id = $2`,
+      [warehouseId, sellerId],
+    );
     if (row) {
       const seller = await queryOne<{ business_name: string }>(`SELECT business_name FROM sellers WHERE id = $1`, [sellerId]);
       const sellerName = seller?.business_name || 'Seller Warehouse';

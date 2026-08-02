@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { query, queryOne } from '../db/pool';
 import axios from 'axios';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
-import { PAYMENT_CYCLE_LABELS } from '../config/payment-cycles';
+import { PAYMENT_CYCLE_LABELS, defaultPaymentCycle } from '../config/payment-cycles';
 import { PRICEABLE } from '../rates/repository';
 
 export const settingsRouter = Router();
@@ -33,10 +33,12 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   // `sellers.payment_cycle = NULL` means this seller follows the platform
   // default, so resolve it here — the seller should see the cycle that will
   // actually apply to their settlements, not a blank.
-  const platformDefault = await queryOne<{ value: unknown }>(
-    `SELECT value FROM global_settings WHERE key = 'default_payment_cycle'`,
-  );
-  const cycleCode = seller?.payment_cycle || String(platformDefault?.value ?? 'D2');
+  //
+  // Uses the shared `defaultPaymentCycle()` rather than reading the setting
+  // inline: that helper case-normalises and validates against the accepted
+  // list, so a malformed `global_settings` value falls back cleanly instead of
+  // being shown to the seller verbatim (and then failing the label lookup).
+  const cycleCode = seller?.payment_cycle || (await defaultPaymentCycle());
 
   // TPL Priorities list. Must return exactly the same couriers, in the same
   // order, as `effectiveRatesAll` gives the rate card — two lists the seller sees
