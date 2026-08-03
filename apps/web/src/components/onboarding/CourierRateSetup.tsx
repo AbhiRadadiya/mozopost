@@ -139,17 +139,54 @@ function tierValueAt(tier: TierSlabs | null, weightKg: number): { fwd: number; a
 }
 
 /**
- * Every weight Super Admin has published a Global Rate for, across all couriers.
- * The dropdown is built from the global tier because that is the sell-price
- * ladder the exec works from; base is added alongside it and only supplies the
- * floor.
+ * The weights the dropdown offers.
+ *
+ * Mostly the global tier — that is the sell-price ladder the exec works from,
+ * with base only supplying the floor. The seller's own saved weights are added
+ * too: a seller finalised on 0.75 kg must still show 0.75 kg after Super Admin
+ * reshuffles the global ladder, otherwise reopening their setup would silently
+ * fall back to "All slabs" with no option matching what they are actually on.
  */
-function globalSlabOptions(couriers: CourierSetup[]): number[] {
+function slabOptionsFor(couriers: CourierSetup[]): number[] {
   const seen = new Set<number>();
   for (const c of couriers) {
     for (const s of c.global?.slabs ?? []) seen.add(num(s.weight_slab_kg));
+    for (const s of c.seller?.slabs ?? []) seen.add(num(s.weight_slab_kg));
   }
   return [...seen].sort((a, b) => a - b);
+}
+
+/**
+ * Which weight the filter should start on, read back from what is stored.
+ *
+ * Approving with a weight picked writes exactly ONE slab per courier to
+ * `seller_rates`. Reopening that seller must show that same weight selected —
+ * defaulting to "All slabs" claimed the seller was on their full ladder when
+ * they were really on a single finalised slab, and any later save would have
+ * been made against the wrong set.
+ *
+ * Only couriers the seller currently HAS are considered. Turning a courier off
+ * leaves its old `seller_rates` rows in place — the save route only clears the
+ * couriers in its payload — so a courier dropped back when it had a full ladder
+ * still has four rows sitting there. Counting those made every seller look like
+ * they were on "All slabs" no matter what was picked at KYC.
+ *
+ * Falls back to "All slabs" unless every courier in play is on one and the same
+ * weight, since that is the only case a single pill can describe honestly.
+ */
+function deriveSlabFilter(couriers: CourierSetup[]): string {
+  const inPlay = couriers.filter(
+    (c) => c.is_enabled && c.can_enable && (c.seller?.slabs.length ?? 0) > 0,
+  );
+  if (!inPlay.length) return SLAB_FILTER_ALL;
+
+  const weights = new Set<number>();
+  for (const c of inPlay) {
+    const slabs = c.seller!.slabs;
+    if (slabs.length !== 1) return SLAB_FILTER_ALL;
+    weights.add(num(slabs[0].weight_slab_kg));
+  }
+  return weights.size === 1 ? slabKey([...weights][0]) : SLAB_FILTER_ALL;
 }
 
 /**
@@ -232,7 +269,7 @@ export function CourierRateSetup({
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  const slabOptions = useMemo(() => globalSlabOptions(couriers), [couriers]);
+  const slabOptions = useMemo(() => slabOptionsFor(couriers), [couriers]);
 
   useEffect(() => {
     if (!sellerId) return;
@@ -250,6 +287,10 @@ export function CourierRateSetup({
         const next: Record<string, CourierDraft> = {};
         for (const c of list) next[c.courier_id] = buildDraft(c);
         onDraftsChange(next);
+        // Show the slab this seller is actually on, not a blanket "All slabs".
+        // The parent clears the filter when the modal opens, and this lands
+        // after that, so the stored value is what the exec ends up looking at.
+        onSlabFilterChange(deriveSlabFilter(list));
         setExpanded(
           Object.fromEntries(
             list.filter((c) => c.is_enabled && c.can_enable).map((c) => [c.courier_id, true]),

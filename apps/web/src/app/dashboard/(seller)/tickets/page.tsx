@@ -55,7 +55,7 @@ export default function TicketsPage() {
           });
           setForm((p) => ({ ...p, attachmentUrl: data.url }));
         } catch (err) {
-          setUploadError("Failed to upload file");
+          setUploadError(apiErrorMessage(err));
         } finally {
           setUploading(false);
         }

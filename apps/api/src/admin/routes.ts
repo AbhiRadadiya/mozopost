@@ -8,6 +8,7 @@ import {
   defaultPaymentCycle,
 } from '../config/payment-cycles';
 import { BILLING_MODES, DEFAULT_BILLING_MODE } from '../config/billing-modes';
+import { identifierField } from '../config/identifiers';
 import { creditWallet, debitWallet } from '../wallet/ledger';
 // ════════════════════════════════════════════════════════════
 // COURIERS — accessible to authenticated sellers (read-only list)
@@ -63,9 +64,12 @@ adminRouter.get(
   '/merchants',
   ah(async (req, res) => {
     const rows = await query(
-      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_number, s.bank_ifsc, s.payment_cycle,
+      `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_name, s.bank_account_number,
+              s.bank_ifsc, s.payment_cycle,
+              s.aadhaar_number, s.aadhaar_front_url, s.aadhaar_back_url, s.pan_front_url,
               s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode, s.credit_limit,
-              u.email, u.status, u.kyc_status, u.first_name, u.last_name, s.merchant_level, s.company_address,
+              u.email, u.phone, u.status, u.kyc_status, u.first_name, u.last_name,
+              s.merchant_level, s.company_address,
               w.balance as wallet_balance,
               (SELECT COUNT(*) FROM orders o WHERE o.seller_id = s.id) as order_count,
               (SELECT COALESCE(SUM(declared_value), 0) FROM orders o WHERE o.seller_id = s.id AND o.status != 'cancelled') as gmv,
@@ -211,30 +215,362 @@ adminRouter.patch(
 
 const KYC_STATUSES = ['pending', 'submitted', 'verified', 'rejected'] as const;
 
-const kycSchema = z.object({
-  kycStatus: z.enum(KYC_STATUSES),
-  reason: z.string().optional(),
-  /**
-   * Three distinct meanings, all of which matter:
-   *   omitted  → leave the seller's cycle untouched (Reject does this)
-   *   null     → clear it, so the seller follows the platform default
-   *   'D1'/…   → pin this cycle to this seller only
-   * Legacy casing ('Weekly') is normalised before validation.
-   */
-  paymentCycle: z.preprocess(
+/**
+ * Three distinct meanings, all of which matter:
+ *   omitted  → leave the seller's cycle untouched (Reject does this)
+ *   null     → clear it, so the seller follows the platform default
+ *   'D1'/…   → pin this cycle to this seller only
+ * Legacy casing ('Weekly') is normalised before validation.
+ */
+const paymentCycleField = z.preprocess(
+  (v) => {
+    if (v === null || v === undefined) return v;
+    const s = String(v);
+    return PAYMENT_CYCLES.find((c) => c.toLowerCase() === s.toLowerCase()) ?? s;
+  },
+  z.union([z.enum(PAYMENT_CYCLES), z.null()]).optional(),
+);
+
+/**
+ * A free-text seller field: trimmed, and blank collapsed to NULL so "missing"
+ * is one value in the DB rather than two ('' and NULL) that read differently.
+ * Length caps mirror the columns, so a long paste is a 400 and not a 500.
+ */
+const sellerText = (max: number) =>
+  z.preprocess(
     (v) => {
       if (v === null || v === undefined) return v;
-      const s = String(v);
-      return PAYMENT_CYCLES.find((c) => c.toLowerCase() === s.toLowerCase()) ?? s;
+      const s = String(v).trim();
+      return s === '' ? null : s;
     },
-    z.union([z.enum(PAYMENT_CYCLES), z.null()]).optional(),
+    z.string().max(max).nullable().optional(),
+  );
+
+/**
+ * Step ① of the onboarding modal — the seller's own business details.
+ *
+ * These used to be read-only labels with a tick box beside each one, which meant
+ * an exec could confirm a GSTIN that was blank. They are editable inputs now, so
+ * a wrong or missing value is fixed in place instead of blocking onboarding.
+ */
+const profileShape = {
+  businessName: sellerText(255),
+  /** Written to `users.phone` and mirrored onto `sellers.phone` — see saveSellerTerms. */
+  phone: identifierField('phone'),
+  /** `users.email`. This is the seller's login, so a clash is a 409, not a 500. */
+  email: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined) return v;
+      const s = String(v).trim().toLowerCase();
+      return s === '' ? null : s;
+    },
+    z.string().email('Enter a valid email address').max(255).nullable().optional(),
   ),
+  gstin: identifierField('gstin'),
+  pan: identifierField('pan'),
+  aadhaarNumber: identifierField('aadhaar'),
+  bankAccountName: sellerText(255),
+  bankAccountNumber: identifierField('bankAccount'),
+  bankIfsc: identifierField('ifsc'),
+  companyAddress: sellerText(1000),
+};
+
+/** The commercial terms an exec sets while onboarding — no KYC verdict. */
+const termsShape = {
+  paymentCycle: paymentCycleField,
   billingMode: z.enum(BILLING_MODES).optional(),
   creditLimit: z.coerce.number().min(0).optional(),
   isPrime: z.boolean().optional(),
   accountManagerId: z.string().uuid().nullable().optional(),
   salesManagerId: z.string().uuid().nullable().optional(),
+};
+
+const kycSchema = z.object({
+  kycStatus: z.enum(KYC_STATUSES),
+  reason: z.string().optional(),
+  ...termsShape,
+  ...profileShape,
 });
+
+const termsSchema = z.object({ ...termsShape, ...profileShape });
+
+/**
+ * Writes the onboarding modal's seller details + commercial terms. Shared by the
+ * KYC verdict route and the terms-only route so the two can never drift.
+ *
+ * Each "…Provided" flag decides whether that column is written at all, because
+ * the value itself may legitimately be NULL — that is how a cycle goes back to
+ * inheriting the platform default, or a GSTIN is cleared for an unregistered
+ * business. `COALESCE` cannot express that difference; a CASE can.
+ *
+ * Every column expression below reads the OLD row, so the `gst_verified` reset
+ * can compare the incoming GSTIN against the stored one in the same statement.
+ */
+async function saveSellerTerms(
+  client: import('pg').PoolClient,
+  sellerId: string,
+  dto: z.infer<typeof termsSchema>,
+  actorUserId: string,
+) {
+  // `sellers.business_name` is NOT NULL. Blank collapses to null in the schema,
+  // which would surface as a constraint violation 500 rather than telling the
+  // exec they cleared a required field.
+  if (dto.businessName === null) {
+    throw new ApiError(400, 'Company name cannot be blank');
+  }
+
+  // ── users: login email and phone ──────────────────────────────
+  // Both live on `users`, not `sellers`. `sellers.phone` exists too and the
+  // seller's own profile reads `users.phone`, so the write below mirrors it —
+  // otherwise a number changed here would never reach the seller's screen.
+  if (dto.email !== undefined || dto.phone !== undefined) {
+    const owner = await client.query<{ user_id: string }>(
+      `SELECT user_id FROM sellers WHERE id = $1`,
+      [sellerId],
+    );
+    const userId = owner.rows[0]?.user_id;
+    if (!userId) throw new ApiError(404, 'Seller has no user account');
+
+    if (dto.email !== undefined) {
+      if (dto.email === null) throw new ApiError(400, 'Email cannot be blank — it is the login');
+      // The UNIQUE index would surface as a 500. Check first so the exec is told
+      // which account already owns the address.
+      const clash = await client.query(`SELECT id FROM users WHERE email = $1 AND id <> $2`, [
+        dto.email,
+        userId,
+      ]);
+      if (clash.rowCount) throw new ApiError(409, `${dto.email} is already used by another account`);
+    }
+
+    await client.query(
+      `UPDATE users SET
+         email      = CASE WHEN $1::boolean THEN $2::text ELSE email END,
+         phone      = CASE WHEN $3::boolean THEN $4::text ELSE phone END,
+         updated_at = NOW()
+       WHERE id = $5`,
+      [dto.email !== undefined, dto.email ?? null, dto.phone !== undefined, dto.phone ?? null, userId],
+    );
+  }
+
+  // A changed GSTIN has not been through Appyflow, so the verified flag and
+  // everything derived from it must go — otherwise an unverified number keeps
+  // printing as verified on the seller's tax invoice. Runs BEFORE the write
+  // below so it can still see the stored GSTIN to compare against.
+  if (dto.gstin !== undefined) {
+    await client.query(
+      `UPDATE sellers
+          SET gst_verified     = false,
+              gst_trade_name   = '',
+              gst_constitution = '',
+              gst_status       = '',
+              gst_address      = ''
+        WHERE id = $1
+          AND COALESCE(gstin, '') <> COALESCE($2::text, '')`,
+      [sellerId, dto.gstin ?? null],
+    );
+  }
+
+  await client.query(
+    `UPDATE sellers SET
+       payment_cycle       = CASE WHEN $1::boolean  THEN $2::text  ELSE payment_cycle       END,
+       billing_mode        = COALESCE($3, billing_mode),
+       credit_limit        = COALESCE($4, credit_limit),
+       is_prime            = COALESCE($5, is_prime),
+       account_manager_id  = $6,
+       sales_manager_id    = $7,
+       business_name       = CASE WHEN $9::boolean  THEN $10::text ELSE business_name       END,
+       -- Mirrors users.phone so the seller sees the same number they were given.
+       phone               = CASE WHEN $11::boolean THEN $12::text ELSE phone               END,
+       gstin               = CASE WHEN $13::boolean THEN $14::text ELSE gstin               END,
+       pan                 = CASE WHEN $15::boolean THEN $16::text ELSE pan                 END,
+       aadhaar_number      = CASE WHEN $17::boolean THEN $18::text ELSE aadhaar_number      END,
+       bank_account_name   = CASE WHEN $19::boolean THEN $20::text ELSE bank_account_name   END,
+       bank_account_number = CASE WHEN $21::boolean THEN $22::text ELSE bank_account_number END,
+       bank_ifsc           = CASE WHEN $23::boolean THEN $24::text ELSE bank_ifsc           END,
+       company_address     = CASE WHEN $25::boolean THEN $26::text ELSE company_address     END,
+       updated_at          = NOW()
+     WHERE id = $8`,
+    [
+      dto.paymentCycle !== undefined,
+      dto.paymentCycle ?? null,
+      dto.billingMode ?? null,
+      dto.creditLimit ?? null,
+      dto.isPrime ?? null,
+      dto.accountManagerId ?? null,
+      dto.salesManagerId ?? null,
+      sellerId,
+      dto.businessName !== undefined,
+      dto.businessName ?? null,
+      dto.phone !== undefined,
+      dto.phone ?? null,
+      dto.gstin !== undefined,
+      dto.gstin ?? null,
+      dto.pan !== undefined,
+      dto.pan ?? null,
+      dto.aadhaarNumber !== undefined,
+      dto.aadhaarNumber ?? null,
+      dto.bankAccountName !== undefined,
+      dto.bankAccountName ?? null,
+      dto.bankAccountNumber !== undefined,
+      dto.bankAccountNumber ?? null,
+      dto.bankIfsc !== undefined,
+      dto.bankIfsc ?? null,
+      dto.companyAddress !== undefined,
+      dto.companyAddress ?? null,
+    ],
+  );
+
+  // The booking engine reads credit from `credit_facilities`, not
+  // `sellers.credit_limit` — keep the two in sync so a limit set during
+  // onboarding actually lets the seller draw on credit. No billing_cycle
+  // here: a credit facility settles on the seller's own payment_cycle.
+  if (dto.creditLimit !== undefined) {
+    await client.query(
+      `INSERT INTO credit_facilities (seller_id, credit_limit, status, assigned_by)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (seller_id) DO UPDATE
+         SET credit_limit = EXCLUDED.credit_limit,
+             status       = EXCLUDED.status,
+             updated_at   = NOW()`,
+      [sellerId, dto.creditLimit, dto.creditLimit > 0 ? 'active' : 'removed', actorUserId],
+    );
+  }
+
+  // An onboarded seller must have a wallet, otherwise booking fails later.
+  await client.query(
+    `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)
+     ON CONFLICT (seller_id) DO NOTHING`,
+    [sellerId],
+  );
+}
+
+/**
+ * PATCH /merchants/:sellerId/terms
+ *
+ * Re-saves an already-onboarded seller's commercial terms — this is what
+ * Sellers → Edit calls. Deliberately separate from the KYC route: that one
+ * forces `users.status = kycStatus === 'verified' ? 'active' : 'pending_kyc'`,
+ * so editing a suspended seller's payment cycle through it would silently
+ * un-suspend them. Nothing here touches `users`.
+ */
+adminRouter.patch(
+  '/merchants/:sellerId/terms',
+  ah(async (req: AuthedRequest, res) => {
+    const dto = termsSchema.parse(req.body);
+    const { sellerId } = req.params;
+
+    const seller = await queryOne<{ id: string }>(`SELECT id FROM sellers WHERE id = $1`, [
+      sellerId,
+    ]);
+    if (!seller) throw new ApiError(404, 'Seller not found');
+
+    await withTransaction((client) => saveSellerTerms(client, sellerId, dto, req.user!.sub));
+
+    res.json({ message: 'Seller terms updated' });
+  }),
+);
+
+/* ══════════════════════════════════════════════════════════════
+   SELLER WAREHOUSES (admin view)
+
+   The seller's own /api/v1/warehouses is seller-scoped, so onboarding could not
+   see a pickup address at all. Read and correct only: an exec on the call fixes
+   a wrong pincode or a missing contact number, but creating and removing a
+   pickup address stays with the seller — one the platform invented is one they
+   never agreed to ship from, and removing one changes where live orders are
+   collected.
+
+   Routes are nested under the seller on purpose: ownership comes from the path
+   rather than a lookup, so a guessed warehouse id cannot touch another seller.
+   ══════════════════════════════════════════════════════════════ */
+
+const updateWarehouseSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Warehouse name is required').max(255),
+    contactName: z.string().trim().max(255).optional().nullable(),
+    contactPhone: z.string().trim().max(20).optional().nullable(),
+    addressLine1: z.string().trim().min(1, 'Address is required'),
+    city: z.string().trim().min(1, 'City is required').max(100),
+    state: z.string().trim().min(1, 'State is required').max(100),
+    pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode must be exactly 6 digits'),
+    isDefault: z.boolean().optional(),
+  })
+  .partial();
+
+const WAREHOUSE_COLUMNS = `id, name, contact_name, contact_phone, address_line1,
+                           city, state, pincode, is_default, is_active, created_at`;
+
+async function assertSellerExists(sellerId: string) {
+  const seller = await queryOne(`SELECT id FROM sellers WHERE id = $1`, [sellerId]);
+  if (!seller) throw new ApiError(404, 'Seller not found');
+}
+
+adminRouter.get(
+  '/merchants/:sellerId/warehouses',
+  ah(async (req, res) => {
+    await assertSellerExists(req.params.sellerId);
+    const warehouses = await query(
+      `SELECT ${WAREHOUSE_COLUMNS} FROM warehouses
+        WHERE seller_id = $1 AND is_active = true
+        ORDER BY is_default DESC, created_at DESC`,
+      [req.params.sellerId],
+    );
+    res.json({ warehouses });
+  }),
+);
+
+adminRouter.patch(
+  '/merchants/:sellerId/warehouses/:id',
+  ah(async (req, res) => {
+    const { sellerId, id } = req.params;
+    const dto = updateWarehouseSchema.parse(req.body);
+
+    const columns: Record<string, unknown> = {
+      name: dto.name,
+      contact_name: dto.contactName,
+      contact_phone: dto.contactPhone,
+      address_line1: dto.addressLine1,
+      city: dto.city,
+      state: dto.state,
+      pincode: dto.pincode,
+      is_default: dto.isDefault,
+    };
+
+    const warehouse = await withTransaction(async (client) => {
+      const owned = await client.query(
+        `SELECT id FROM warehouses WHERE id = $1 AND seller_id = $2`,
+        [id, sellerId],
+      );
+      if (!owned.rowCount) throw new ApiError(404, 'Warehouse not found for this seller');
+
+      if (dto.isDefault) {
+        await client.query(
+          `UPDATE warehouses SET is_default = false WHERE seller_id = $1 AND id <> $2`,
+          [sellerId, id],
+        );
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      for (const [column, value] of Object.entries(columns)) {
+        if (value === undefined) continue;
+        params.push(value);
+        sets.push(`${column} = $${params.length}`);
+      }
+      if (!sets.length) throw new ApiError(400, 'No fields to update');
+
+      params.push(id);
+      const updated = await client.query(
+        `UPDATE warehouses SET ${sets.join(', ')} WHERE id = $${params.length}
+         RETURNING ${WAREHOUSE_COLUMNS}`,
+        params,
+      );
+      return updated.rows[0];
+    });
+
+    res.json({ message: 'Warehouse updated', warehouse });
+  }),
+);
 
 adminRouter.patch(
   '/merchants/:sellerId/kyc',
@@ -251,10 +587,6 @@ adminRouter.patch(
     // Only a verified seller becomes active; everything else stays gated.
     const newUserStatus = dto.kycStatus === 'verified' ? 'active' : 'pending_kyc';
 
-    // Was the cycle part of this request at all? Reject omits it entirely, and
-    // an explicit null means "clear it and follow the platform default".
-    const cycleProvided = dto.paymentCycle !== undefined;
-
     await withTransaction(async (client) => {
       await client.query(
         `UPDATE users SET kyc_status = $1, status = $2, kyc_rejection_reason = $3, updated_at = NOW()
@@ -264,52 +596,7 @@ adminRouter.patch(
 
       // Commercial terms are saved independently of the verdict — a "Hold"
       // must not lose the cycle the exec already entered.
-      await client.query(
-        `UPDATE sellers SET
-           -- $1 decides whether the cycle was in the payload at all; $2 may be
-           -- NULL on purpose, which is how a seller goes back to inheriting.
-           payment_cycle      = CASE WHEN $1::boolean THEN $2 ELSE payment_cycle END,
-           billing_mode       = COALESCE($3, billing_mode),
-           credit_limit       = COALESCE($4, credit_limit),
-           is_prime           = COALESCE($5, is_prime),
-           account_manager_id = $6,
-           sales_manager_id   = $7,
-           updated_at         = NOW()
-         WHERE id = $8`,
-        [
-          cycleProvided,
-          dto.paymentCycle ?? null,
-          dto.billingMode ?? null,
-          dto.creditLimit ?? null,
-          dto.isPrime ?? null,
-          dto.accountManagerId ?? null,
-          dto.salesManagerId ?? null,
-          sellerId,
-        ],
-      );
-
-      // The booking engine reads credit from `credit_facilities`, not
-      // `sellers.credit_limit` — keep the two in sync so a limit set during
-      // onboarding actually lets the seller draw on credit. No billing_cycle
-      // here: a credit facility settles on the seller's own payment_cycle.
-      if (dto.creditLimit !== undefined) {
-        await client.query(
-          `INSERT INTO credit_facilities (seller_id, credit_limit, status, assigned_by)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (seller_id) DO UPDATE
-             SET credit_limit = EXCLUDED.credit_limit,
-                 status       = EXCLUDED.status,
-                 updated_at   = NOW()`,
-          [sellerId, dto.creditLimit, dto.creditLimit > 0 ? 'active' : 'removed', req.user!.sub],
-        );
-      }
-
-      // A verified seller must have a wallet, otherwise booking fails later.
-      await client.query(
-        `INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)
-         ON CONFLICT (seller_id) DO NOTHING`,
-        [sellerId],
-      );
+      await saveSellerTerms(client, sellerId, dto, req.user!.sub);
     });
 
     res.json({ message: `KYC ${dto.kycStatus}`, paymentCycle: dto.paymentCycle });
