@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import { FilterPopover, FilterState } from '@/components/FilterPopover';
+import * as XLSX from 'xlsx';
 
 const REASON_LABELS: Record<string, string> = {
   customer_not_available: "Customer not available",
@@ -21,6 +23,15 @@ export default function NdrPage() {
   const [activeTab, setActiveTab] = useState("Failed Delivery");
   const [onlyPending, setOnlyPending] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<FilterState>({ startDate: '', endDate: '', courierId: '', paymentMode: '' });
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<any>(null);
+  const [couriers, setCouriers] = useState<any[]>([]);
+
+  useEffect(() => {
+    api.get('/couriers').then(r => setCouriers(r.data.couriers?.filter((c: any) => c.is_enabled !== false) || []));
+  }, []);
 
   useEffect(() => {
     load();
@@ -29,14 +40,56 @@ export default function NdrPage() {
   async function load() {
     setLoading(true);
     try {
-      const { data } = await api.get("/ndr");
+      const params: any = { limit: 20, page };
+      if (search) params.search = search;
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      
+      const { data } = await api.get("/ndr", { params });
       setRecords(data.ndrRecords);
+      if (data.meta) setMeta(data.meta);
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
     }
   }
+
+  const handleExport = async () => {
+    try {
+      const params: any = {};
+      if (search) params.search = search;
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      params.export = 'true';
+      
+      const { data } = await api.get('/ndr', { params });
+      if (!data.data || data.data.length === 0) {
+        alert('No data to export');
+        return;
+      }
+      
+      const rows = data.data.map((o: any) => ({
+        'Order ID': o.mozopost_order_id,
+        'AWB Number': o.awb_number || '',
+        'Courier': o.courier_name || '',
+        'NDR Date': new Date(o.ndr_at).toLocaleDateString(),
+        'Failure Reason': o.failure_reason,
+        'Failure Reason Code': o.failure_reason_code,
+        'Customer Name': o.consignee_name,
+        'Customer Phone': o.consignee_phone,
+      }));
+      
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "NDR");
+      XLSX.writeFile(wb, `NDR_Export_${new Date().toISOString().split('T')[0]}.csv`, { bookType: 'csv' });
+    } catch (err) {
+      alert('Export failed');
+    }
+  };
 
   async function takeAction(orderId: string, action: string) {
     setActionId(orderId);
@@ -114,17 +167,17 @@ export default function NdrPage() {
 
       {/* Filter Controls */}
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-sm font-mono-nb text-[#6B7556] shadow-sm">
-          21 Jun – 27 Jun
-        </div>
-        <select className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-sm font-semibold text-[#2F3A22] shadow-sm outline-none cursor-pointer">
-          <option>All Failure Reasons</option>
-          <option>Customer not contactable</option>
-          <option>Customer not available</option>
-          <option>Address issue</option>
-        </select>
-        <div className="flex-1 max-w-xs">
+        <FilterPopover 
+          couriers={couriers} 
+          filters={filters} 
+          setFilters={setFilters} 
+          onApply={() => { setPage(1); load(); }} 
+        />
+        <div className="flex-1 max-w-xs relative">
           <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && load()}
             placeholder="⌕ Search AWB, Order ID..."
             className="w-full bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-sm text-[#2F3A22] placeholder-[#B3B596] outline-none shadow-sm focus:border-[#546B41]"
           />
@@ -147,6 +200,12 @@ export default function NdrPage() {
           className="ml-auto bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-sm font-semibold hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
         >
           Apply
+        </button>
+        <button
+          onClick={handleExport}
+          className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer"
+        >
+          ↧ Export
         </button>
       </div>
 

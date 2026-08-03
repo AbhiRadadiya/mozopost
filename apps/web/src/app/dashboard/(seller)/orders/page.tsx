@@ -9,6 +9,8 @@ import { Snackbar, Alert, Table, TableBody, TableCell, TableContainer, TableHead
 import { Field, Input } from '@/components/ui';
 import { Modal } from '@/components/ui/Modal';
 import { BulkUploadModal } from './BulkUploadModal';
+import { FilterPopover, FilterState } from '@/components/FilterPopover';
+import * as XLSX from 'xlsx';
 
 /* ─────────────────────────────────────────────────────────
    Types
@@ -687,6 +689,8 @@ export default function OrdersPage() {
   const [meta, setMeta]         = useState<any>(null);
   const [status, setStatus]     = useState(() => searchParams.get('tab') || 'unprocessed');
   const [search, setSearch]     = useState('');
+  const [searchMode, setSearchMode] = useState('order_id');
+  const [filters, setFilters] = useState<FilterState>({ startDate: '', endDate: '', courierId: '', paymentMode: '' });
   const [page, setPage]         = useState(1);
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState('');
@@ -755,17 +759,75 @@ export default function OrdersPage() {
       if (status === 'unprocessed') params.status = 'unprocessed,failed';
       else if (status === 'in_transit') params.status = 'picked,in_transit';
       else if (status === 'rto') params.status = 'rto_initiated,rto_in_transit,rto_delivered';
-      else if (status !== 'all') params.status = status;
+      if (status !== 'all') params.status = status;
 
-      if (search) params.search = search;
+      if (search) {
+        params.search = search;
+        params.searchMode = searchMode;
+      }
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      if (filters.paymentMode) params.paymentMode = filters.paymentMode;
+
       const { data } = await api.get('/orders', { params });
       setOrders(data.data); setMeta(data.meta);
       
       // Refresh counts real-time when list updates
       api.get('/orders/counts').then(r => setCounts(r.data.counts || {}));
-    } catch (err) { setError(apiErrorMessage(err)); }
+    } catch (err: any) {
+      setError(apiErrorMessage(err));
+    }
     finally { setLoading(false); }
   }
+
+  const handleExport = async () => {
+    try {
+      const params: any = {};
+      if (status === 'unprocessed') params.status = 'unprocessed,failed';
+      else if (status === 'in_transit') params.status = 'picked,in_transit';
+      else if (status === 'rto') params.status = 'rto_initiated,rto_in_transit,rto_delivered';
+      else if (status !== 'all') params.status = status;
+      if (search) {
+        params.search = search;
+        params.searchMode = searchMode;
+      }
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      if (filters.paymentMode) params.paymentMode = filters.paymentMode;
+      
+      params.export = 'true';
+      
+      const { data } = await api.get('/orders', { params });
+      if (!data.data || data.data.length === 0) {
+        alert('No data to export');
+        return;
+      }
+      
+      const rows = data.data.map((o: any) => ({
+        'Order ID': o.seller_order_id || o.mozopost_order_id,
+        'AWB Number': o.awb_number || '',
+        'Courier': o.courier_name || '',
+        'Status': o.status,
+        'Date': new Date(o.created_at).toLocaleDateString(),
+        'Payment Mode': o.payment_mode,
+        'Customer Name': o.consignee_name,
+        'Customer Phone': o.consignee_phone,
+        'City': o.consignee_city,
+        'State': o.consignee_state,
+        'Pincode': o.consignee_pincode,
+        'Total Amount': o.declared_value || o.total_freight || 0,
+      }));
+      
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Orders");
+      XLSX.writeFile(wb, `Orders_Export_${new Date().toISOString().split('T')[0]}.csv`, { bookType: 'csv' });
+    } catch (err) {
+      alert('Export failed');
+    }
+  };
 
   function toggleSelect(id: string) {
     setSelected(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
@@ -912,35 +974,39 @@ export default function OrdersPage() {
 
         {/* ── Search & Filter Controls ── */}
         <div className="flex items-center gap-3 flex-wrap">
-          <div className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-xs font-semibold text-[#6B7556] flex items-center gap-2 shadow-sm cursor-pointer">
-            <span>Order ID</span>
-            <span className="text-[#8A9270]">▾</span>
-          </div>
+          <select
+            value={searchMode}
+            onChange={(e) => setSearchMode(e.target.value)}
+            className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2.5 text-xs font-semibold text-[#6B7556] shadow-sm cursor-pointer outline-none focus:border-[#546B41]"
+          >
+            <option value="order_id">{status === 'unprocessed' ? 'Order ID' : 'Order ID / AWB'}</option>
+            <option value="user_name">Customer Name</option>
+            <option value="user_phone">Customer Phone</option>
+          </select>
           <div className="flex-1 max-w-xs relative">
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && load()}
-              placeholder="⌕ Search by Order ID, AWB..."
+              placeholder={
+                searchMode === 'user_name' 
+                  ? "⌕ Search by Customer Name..." 
+                  : searchMode === 'user_phone' 
+                    ? "⌕ Search by Customer Phone..." 
+                    : (status === 'unprocessed' ? "⌕ Search by Order ID..." : "⌕ Search by Order ID, AWB...")
+              }
               className="w-full bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-xs text-[#2F3A22] placeholder-[#B3B596] outline-none shadow-sm focus:border-[#546B41]"
             />
           </div>
           <div className="ml-auto flex items-center gap-2.5">
-            <div className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-xs font-mono-nb text-[#6B7556] shadow-sm">
-              21 Jun – 27 Jun
-            </div>
-            <button
-              onClick={load}
-              className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2 text-xs font-medium text-[#2F3A22] hover:border-[#D8CBAE] transition-colors shadow-sm cursor-pointer"
-            >
-              + Add Filter
-            </button>
-            <button
-              onClick={load}
-              className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-lg px-4 py-2 text-xs font-medium hover:bg-[#E0E7CE] transition-colors shadow-sm cursor-pointer"
-            >
-              Apply
-            </button>
+            <FilterPopover 
+              couriers={couriers as any} 
+              filters={filters} 
+              setFilters={setFilters} 
+              onApply={() => { setPage(1); load(); }} 
+              showPaymentMode 
+              hideCourier={status === 'unprocessed'}
+            />
           </div>
         </div>
 
@@ -986,7 +1052,7 @@ export default function OrdersPage() {
                 </button>
               )}
               <button
-                onClick={() => alert('Exporting selected orders...')}
+                onClick={handleExport}
                 className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
               >
                 ↧ Export
@@ -1128,7 +1194,7 @@ export default function OrdersPage() {
                           </div>
                         </TableCell>
                         <TableCell align="right">
-                          {o.status === 'unprocessed' && (
+                          {o.status === 'unprocessed' ? (
                             <button
                               onClick={() => {
                                 setEditOrderId(o.id);
@@ -1137,6 +1203,21 @@ export default function OrdersPage() {
                               className="text-xs font-semibold text-[#546B41] hover:text-[#2F3A22] transition-colors border border-[#CBD7B5] hover:border-[#546B41] bg-white rounded-md px-3 py-1.5"
                             >
                               Edit
+                            </button>
+                          ) : (
+                            <button
+                              onClick={async () => {
+                                try {
+                                  const res = await api.get(`/labels/generate?orderIds=${o.id}`, { responseType: 'blob' });
+                                  const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+                                  window.open(url, '_blank');
+                                } catch (err) {
+                                  alert(apiErrorMessage(err));
+                                }
+                              }}
+                              className="text-xs font-semibold text-[#2F3A22] hover:text-[#546B41] transition-colors border border-[#E2D4B8] hover:border-[#546B41] bg-white rounded-md px-3 py-1.5 whitespace-nowrap"
+                            >
+                              ⎙ Print Label
                             </button>
                           )}
                         </TableCell>

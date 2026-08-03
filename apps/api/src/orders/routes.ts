@@ -428,10 +428,40 @@ ordersRouter.get(
     if (req.query.paymentMode) { params.push(req.query.paymentMode); filters.push(`o.payment_mode = $${params.length}`); }
     if (req.query.search) {
       params.push(`%${req.query.search}%`);
-      filters.push(`(o.mozopost_order_id ILIKE $${params.length} OR o.awb_number ILIKE $${params.length} OR o.consignee_name ILIKE $${params.length})`);
+      const mode = req.query.searchMode;
+      if (mode === 'user_name') {
+        filters.push(`o.consignee_name ILIKE $${params.length}`);
+      } else if (mode === 'user_phone') {
+        filters.push(`o.consignee_phone ILIKE $${params.length}`);
+      } else {
+        filters.push(`(o.mozopost_order_id ILIKE $${params.length} OR o.seller_order_id ILIKE $${params.length} OR o.awb_number ILIKE $${params.length})`);
+      }
+    }
+    if (req.query.courierId) {
+      params.push(req.query.courierId);
+      filters.push(`o.courier_id = $${params.length}`);
+    }
+    if (req.query.startDate) {
+      params.push(`${req.query.startDate} 00:00:00`);
+      filters.push(`o.created_at >= $${params.length}`);
+    }
+    if (req.query.endDate) {
+      params.push(`${req.query.endDate} 23:59:59`);
+      filters.push(`o.created_at <= $${params.length}`);
     }
 
     const where = filters.join(' AND ');
+
+    if (req.query.export === 'true') {
+      const rows = await query(
+        `SELECT o.*, c.name as courier_name, c.code as courier_code
+         FROM orders o LEFT JOIN couriers c ON c.id = o.courier_id
+         WHERE ${where} ORDER BY o.created_at DESC LIMIT 5000`,
+        params,
+      );
+      return res.json({ data: rows, meta: { total: rows.length, page: 1, limit: rows.length, totalPages: 1 } });
+    }
+
     const totalRow = await queryOne<{ count: string }>(`SELECT COUNT(*)::text as count FROM orders o WHERE ${where}`, params);
     const total = parseInt(totalRow?.count || '0', 10);
 
