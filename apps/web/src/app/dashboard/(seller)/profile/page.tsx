@@ -7,6 +7,7 @@ import { useAuthStore } from "@/store/auth";
 import { Modal } from "@/components/ui/Modal";
 import { SellerRateCard } from "@/components/rates/SellerRateCard";
 import { CourierRateGroup } from "@/components/rates/types";
+import { IDENTIFIER_RULES, identifierError, maskIdentifier } from "@/lib/identifiers";
 
 const PT = [
   { label: "Personal Details", icon: "⛢" },
@@ -27,6 +28,29 @@ const KNOWN_TABS = [
   "Brand & Tracking Link",
   "API Setup",
 ];
+
+/**
+ * Uploaded documents are stored as a host-relative path ("/uploads/…") and
+ * served by the API, not by this app — so the API base loses its /api/v1 suffix.
+ * Blank in, blank out, so an unset document shows the empty upload box.
+ */
+function fileUrl(path: string | null | undefined): string {
+  if (!path) return "";
+  if (/^(https?:|blob:|data:)/i.test(path)) return path;
+  const base = (api.defaults.baseURL || "").replace(/\/api\/v1\/?$/, "");
+  return `${base}${path}`;
+}
+
+/** Max size the KYC upload boxes advertise. Base64 inflates ~33% on the wire. */
+const MAX_DOC_BYTES = 5 * 1024 * 1024;
+
+const readAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -54,7 +78,6 @@ export default function ProfilePage() {
   const [aadhaarBack, setAadhaarBack]   = useState<File | null>(null);
   const [aadhaarFrontPreview, setAadhaarFrontPreview] = useState("");
   const [aadhaarBackPreview, setAadhaarBackPreview]   = useState("");
-  const [panNumber, setPanNumber] = useState("");
   const [panFront, setPanFront] = useState<File | null>(null);
   const [panFrontPreview, setPanFrontPreview] = useState("");
 
@@ -138,6 +161,12 @@ export default function ProfilePage() {
         setPhone(data.profile.phone_number || "");
         setGstin(data.profile.gstin || "");
         setPan(data.profile.pan || "");
+        // KYC Documents. These read back now — the number and the uploaded cards
+        // used to vanish on reload because nothing here ever loaded them.
+        setAadhaarNumber(maskIdentifier("aadhaar", data.profile.aadhaar_number || ""));
+        setAadhaarFrontPreview(fileUrl(data.profile.aadhaar_front_url));
+        setAadhaarBackPreview(fileUrl(data.profile.aadhaar_back_url));
+        setPanFrontPreview(fileUrl(data.profile.pan_front_url));
         setGstVerified(data.profile.gst_verified || false);
         setGstDetails({
           gst_trade_name: data.profile.gst_trade_name || "",
@@ -179,31 +208,46 @@ export default function ProfilePage() {
     setError("");
     setSaved(false);
     try {
-      // Upload KYC docs if new files were selected
-      const uploadFile = async (file: File | null, field: string) => {
+      // Upload KYC docs if new files were selected.
+      //
+      // POST /upload takes { name, data } with data as a base64 data URL. This
+      // used to send multipart FormData, which nothing on the server parses — so
+      // req.body arrived empty and every upload came back 400, taking the whole
+      // save down with it the moment a seller picked a file.
+      const uploadFile = async (file: File | null) => {
         if (!file) return undefined;
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('type', field);
-        const res = await api.post('/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-        return res.data?.url;
+        if (file.size > MAX_DOC_BYTES) {
+          throw new Error(`${file.name} is over 5MB — please upload a smaller image`);
+        }
+        const { data } = await api.post("/upload", {
+          name: file.name,
+          data: await readAsDataUrl(file),
+        });
+        return data?.url as string | undefined;
       };
       const [aadhaarFrontUrl, aadhaarBackUrl, panFrontUrl] = await Promise.all([
-        uploadFile(aadhaarFront, 'aadhaar_front'),
-        uploadFile(aadhaarBack,  'aadhaar_back'),
-        uploadFile(panFront,     'pan_front'),
+        uploadFile(aadhaarFront),
+        uploadFile(aadhaarBack),
+        uploadFile(panFront),
       ]);
       await api.patch("/settings/profile", {
         business_name: companyName,
         phone_number: phone,
         gstin,
+        // One PAN, one field. The KYC section used to bind a second `panNumber`
+        // input to the same column, so whichever of the two was sent last won
+        // and an edit in the other silently disappeared.
         pan,
         aadhaar_number: aadhaarNumber || undefined,
         ...(aadhaarFrontUrl ? { aadhaar_front_url: aadhaarFrontUrl } : {}),
         ...(aadhaarBackUrl  ? { aadhaar_back_url:  aadhaarBackUrl  } : {}),
-        pan_number: panNumber || undefined,
         ...(panFrontUrl ? { pan_front_url: panFrontUrl } : {}),
       });
+      // Swap the local blob previews for the stored URLs so a later save does
+      // not think these are fresh files and re-upload them.
+      if (aadhaarFrontUrl) { setAadhaarFront(null); setAadhaarFrontPreview(fileUrl(aadhaarFrontUrl)); }
+      if (aadhaarBackUrl)  { setAadhaarBack(null);  setAadhaarBackPreview(fileUrl(aadhaarBackUrl)); }
+      if (panFrontUrl)     { setPanFront(null);     setPanFrontPreview(fileUrl(panFrontUrl)); }
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
@@ -374,6 +418,31 @@ export default function ProfilePage() {
   const isApiTab = profileTab === "API Setup";
   const isOtherProfileTab = !KNOWN_TABS.includes(profileTab);
 
+
+  /**
+   * Format problems across the whole form, from the same table the API checks
+   * against. Saving with one of these would come back a 400 from the server, so
+   * the buttons stay disabled and the offending field says why.
+   */
+  /**
+   * Scoped per button, not to the whole form. The bank tab and the profile tab
+   * save through different endpoints, so a malformed GSTIN must not hold the
+   * bank details hostage — it would block a field the request never carries.
+   */
+  const profileErrors = [
+    identifierError("phone", phone),
+    identifierError("gstin", gstin),
+    identifierError("pan", pan),
+    identifierError("aadhaar", aadhaarNumber),
+  ].filter(Boolean) as string[];
+  const billingErrors = [
+    identifierError("bankAccount", bankAccountNumber),
+    identifierError("ifsc", bankIfsc),
+  ].filter(Boolean) as string[];
+
+  /** Which set the header's Save Changes answers to depends on the open tab. */
+  const activeErrors = isBankTab ? billingErrors : isTplTab ? [] : profileErrors;
+
   return (
     <div>
       {/* ── HEADER ── */}
@@ -397,7 +466,8 @@ export default function ProfilePage() {
           )}
           <button
             onClick={isBankTab ? handleSaveBilling : isTplTab ? handleSaveCouriers : handleSaveProfile}
-            disabled={loading}
+            disabled={loading || activeErrors.length > 0}
+            title={activeErrors[0] || "Save your changes"}
             className="bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[18px] py-[9px] text-[13px] font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-[6px]"
           >
             <span>⛁</span>
@@ -462,9 +532,15 @@ export default function ProfilePage() {
               <input
                 type="text"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                maxLength={IDENTIFIER_RULES.phone.maxLength}
+                onChange={(e) => setPhone(maskIdentifier("phone", e.target.value))}
                 className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
               />
+              {identifierError("phone", phone) && (
+                <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                  {identifierError("phone", phone)}
+                </div>
+              )}
             </div>
           </div>
 
@@ -481,12 +557,17 @@ export default function ProfilePage() {
                   <label className="block text-[12px] text-[#6B7556] mb-[8px]">Aadhaar Number</label>
                   <input
                     type="text"
-                    maxLength={14}
-                    placeholder="XXXX XXXX XXXX"
+                    maxLength={IDENTIFIER_RULES.aadhaar.maxLength}
+                    placeholder="1234 5678 9012"
                     value={aadhaarNumber}
-                    onChange={(e) => setAadhaarNumber(e.target.value.replace(/\D/g, '').replace(/(\d{4})/g, '$1 ').trim())}
+                    onChange={(e) => setAadhaarNumber(maskIdentifier("aadhaar", e.target.value))}
                     className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
                   />
+                  {identifierError("aadhaar", aadhaarNumber) && (
+                    <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                      {identifierError("aadhaar", aadhaarNumber)}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-[14px] mt-[14px]">
@@ -537,12 +618,17 @@ export default function ProfilePage() {
                   <label className="block text-[12px] text-[#6B7556] mb-[8px]">PAN Number</label>
                   <input
                     type="text"
-                    maxLength={10}
+                    maxLength={IDENTIFIER_RULES.pan.maxLength}
                     placeholder="ABCDE1234F"
-                    value={panNumber}
-                    onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
+                    value={pan}
+                    onChange={(e) => setPan(maskIdentifier("pan", e.target.value))}
                     className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none"
                   />
+                  {identifierError("pan", pan) && (
+                    <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                      {identifierError("pan", pan)}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-[14px] mt-[14px]">
@@ -657,17 +743,28 @@ export default function ProfilePage() {
                   type="text"
                   placeholder="e.g. 24AAAAA0000A1Z5"
                   value={gstin}
-                  onChange={(e) => { setGstin(e.target.value); setGstVerified(false); }}
+                  maxLength={IDENTIFIER_RULES.gstin.maxLength}
+                  onChange={(e) => { setGstin(maskIdentifier("gstin", e.target.value)); setGstVerified(false); }}
                   className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
                 />
                 <button
                   onClick={handleVerifyGst}
-                  disabled={verifyingGst || !gstin || gstVerified}
+                  // A malformed GSTIN would be sent to Appyflow and come back as
+                  // a paid failure, so the button waits for a valid 15-char one.
+                  disabled={
+                    verifyingGst || !gstin || gstVerified || !!identifierError("gstin", gstin)
+                  }
+                  title={identifierError("gstin", gstin) || "Verify this GSTIN with the GST portal"}
                   className="bg-[#EDF0E4] border border-[#CBD7B5] text-[#546B41] rounded-[8px] px-4 font-semibold text-xs hover:bg-[#E0E7CE] transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
                   {verifyingGst ? "Verifying..." : gstVerified ? "Verified ✓" : "Verify GST"}
                 </button>
               </div>
+              {identifierError("gstin", gstin) && (
+                <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                  {identifierError("gstin", gstin)}
+                </div>
+              )}
             </div>
           </div>
 
@@ -702,7 +799,8 @@ export default function ProfilePage() {
 
           <button
             onClick={handleSaveProfile}
-            disabled={loading}
+            disabled={loading || profileErrors.length > 0}
+            title={profileErrors[0] || "Save GST & tax details"}
             className="mt-[24px] inline-block bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[22px] py-[11px] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
           >
             {loading ? "Saving..." : "Save GST & Tax Details"}
@@ -732,9 +830,15 @@ export default function ProfilePage() {
                 type="text"
                 placeholder="Bank account number"
                 value={bankAccountNumber}
-                onChange={(e) => setBankAccountNumber(e.target.value)}
+                maxLength={IDENTIFIER_RULES.bankAccount.maxLength}
+                onChange={(e) => setBankAccountNumber(maskIdentifier("bankAccount", e.target.value))}
                 className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
               />
+              {identifierError("bankAccount", bankAccountNumber) && (
+                <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                  {identifierError("bankAccount", bankAccountNumber)}
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-[12px] text-[#6B7556] mb-[8px]">IFSC Code</label>
@@ -742,14 +846,21 @@ export default function ProfilePage() {
                 type="text"
                 placeholder="e.g. SBIN0001234"
                 value={bankIfsc}
-                onChange={(e) => setBankIfsc(e.target.value)}
+                maxLength={IDENTIFIER_RULES.ifsc.maxLength}
+                onChange={(e) => setBankIfsc(maskIdentifier("ifsc", e.target.value))}
                 className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none"
               />
+              {identifierError("ifsc", bankIfsc) && (
+                <div className="text-[11px] text-[#B4623F] mt-[5px]">
+                  {identifierError("ifsc", bankIfsc)}
+                </div>
+              )}
             </div>
           </div>
           <button
             onClick={handleSaveBilling}
-            disabled={loading}
+            disabled={loading || billingErrors.length > 0}
+            title={billingErrors[0] || "Save bank account details"}
             className="mt-[24px] inline-block bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[22px] py-[11px] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
           >
             {loading ? "Saving..." : "Save Bank Account Details"}

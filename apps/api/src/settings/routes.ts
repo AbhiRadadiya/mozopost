@@ -4,6 +4,11 @@ import axios from 'axios';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
 import { PAYMENT_CYCLE_LABELS, defaultPaymentCycle } from '../config/payment-cycles';
 import { PRICEABLE } from '../rates/repository';
+import {
+  IDENTIFIER_RULES,
+  IdentifierKind,
+  normaliseIdentifier,
+} from '../config/identifiers';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth, requireRole('seller'));
@@ -20,6 +25,30 @@ function sellerIdOf(req: AuthedRequest): string {
   return req.user!.sellerId;
 }
 
+/**
+ * Normalise and check one identifier against the shared rules.
+ *
+ * The seller's form used to mask Aadhaar and uppercase PAN in the browser and
+ * send whatever it had; GSTIN, IFSC and the account number were never checked at
+ * all. Master Admin validates all of them, so the same value could be rejected
+ * from one screen and accepted from the other. Both go through this table now.
+ *
+ * Blank means "clear it" rather than "invalid" — a seller part-way through
+ * filling their profile is not an error.
+ */
+function checkIdentifier(
+  kind: IdentifierKind,
+  raw: unknown,
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const value = normaliseIdentifier(kind, String(raw));
+  if (value === '') return null;
+  const { pattern, message } = IDENTIFIER_RULES[kind];
+  if (!pattern.test(value)) throw new ApiError(400, message);
+  return value;
+}
+
 // ─────────────────────────────────────────────────────────────────
 // GET Settings
 // ─────────────────────────────────────────────────────────────────
@@ -28,7 +57,7 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   const userId = req.user!.sub;
 
   const user = await queryOne(`SELECT first_name || ' ' || COALESCE(last_name, '') AS name, email, phone AS phone_number FROM users WHERE id=$1`, [userId]);
-  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address, payment_cycle FROM sellers WHERE id=$1`, [sellerId]);
+  const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address, payment_cycle, aadhaar_number, aadhaar_front_url, aadhaar_back_url, pan_front_url FROM sellers WHERE id=$1`, [sellerId]);
 
   // `sellers.payment_cycle = NULL` means this seller follows the platform
   // default, so resolve it here — the seller should see the cycle that will
@@ -102,6 +131,10 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
       gst_constitution: seller?.gst_constitution || '',
       gst_status: seller?.gst_status || '',
       gst_address: seller?.gst_address || '',
+      aadhaar_number: seller?.aadhaar_number || '',
+      aadhaar_front_url: seller?.aadhaar_front_url || '',
+      aadhaar_back_url: seller?.aadhaar_back_url || '',
+      pan_front_url: seller?.pan_front_url || '',
     },
     billing: {
       bank_account_name: seller?.bank_account_name,
@@ -125,7 +158,15 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
 settingsRouter.patch('/profile', ah(async (req: AuthedRequest, res) => {
   const sellerId = sellerIdOf(req);
   const userId = req.user!.sub;
-  const { name, phone_number, business_name, business_type, gstin, pan, company_address, return_address, same_address } = req.body;
+  const {
+    name, phone_number, business_name, business_type, gstin, pan,
+    company_address, return_address, same_address,
+    // KYC Documents. These were collected by the form and then dropped here —
+    // the seller saw "Saved" while the number and both uploaded card images went
+    // nowhere. `pan_number` is the KYC-section input for the same value as
+    // `pan`; it is only sent when typed, so it wins when present.
+    aadhaar_number, aadhaar_front_url, aadhaar_back_url, pan_number, pan_front_url,
+  } = req.body;
 
   if (name !== undefined || phone_number !== undefined) {
     const userFields = [];
@@ -142,20 +183,57 @@ settingsRouter.patch('/profile', ah(async (req: AuthedRequest, res) => {
     }
   }
 
-  if (business_name !== undefined || business_type !== undefined || gstin !== undefined || pan !== undefined || company_address !== undefined || return_address !== undefined || same_address !== undefined) {
-    const sellerFields = [];
-    const sellerParams = [];
-    if (business_name !== undefined) { sellerParams.push(business_name); sellerFields.push(`business_name=$${sellerParams.length}`); }
-    if (business_type !== undefined) { sellerParams.push(business_type); sellerFields.push(`business_type=$${sellerParams.length}`); }
-    if (gstin !== undefined) { sellerParams.push(gstin); sellerFields.push(`gstin=$${sellerParams.length}`); }
-    if (pan !== undefined) { sellerParams.push(pan); sellerFields.push(`pan=$${sellerParams.length}`); }
-    if (company_address !== undefined) { sellerParams.push(company_address); sellerFields.push(`company_address=$${sellerParams.length}`); }
-    if (return_address !== undefined) { sellerParams.push(return_address); sellerFields.push(`return_address=$${sellerParams.length}`); }
-    if (same_address !== undefined) { sellerParams.push(same_address); sellerFields.push(`same_address=$${sellerParams.length}`); }
-    if (sellerFields.length) {
-      sellerParams.push(sellerId);
-      await query(`UPDATE sellers SET ${sellerFields.join(', ')} WHERE id=$${sellerParams.length}`, sellerParams);
-    }
+  /**
+   * Body key → column, so adding a field is one line rather than another `if`.
+   * Everything here lives on `sellers`; `name`/`phone_number` went to `users`
+   * above.
+   */
+  // `pan_number` is the KYC-section alias for the same column; it only arrives
+  // when typed, so it wins when both are present.
+  const cleanGstin = checkIdentifier('gstin', gstin);
+  const incoming: Record<string, unknown> = {
+    business_name,
+    business_type,
+    gstin: cleanGstin,
+    pan: checkIdentifier('pan', pan_number !== undefined ? pan_number : pan),
+    company_address,
+    return_address,
+    same_address,
+    aadhaar_number: checkIdentifier('aadhaar', aadhaar_number),
+    aadhaar_front_url,
+    aadhaar_back_url,
+    pan_front_url,
+  };
+
+  // A changed GSTIN has not been re-verified with Appyflow, so the verified flag
+  // and everything derived from it has to go. Without this a seller could verify
+  // one GSTIN, swap in another, and keep the verified badge — which decides the
+  // address printed on their tax invoice.
+  if (gstin !== undefined) {
+    await query(
+      `UPDATE sellers
+          SET gst_verified = false, gst_trade_name = '', gst_constitution = '',
+              gst_status = '', gst_address = ''
+        WHERE id = $1 AND COALESCE(gstin, '') <> COALESCE($2::text, '')`,
+      // Compare the normalised value, otherwise retyping the same GSTIN in
+      // lower case reads as a change and drops a valid verification.
+      [sellerId, cleanGstin ?? null],
+    );
+  }
+
+  const sellerFields: string[] = [];
+  const sellerParams: unknown[] = [];
+  for (const [column, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    sellerParams.push(value);
+    sellerFields.push(`${column}=$${sellerParams.length}`);
+  }
+  if (sellerFields.length) {
+    sellerParams.push(sellerId);
+    await query(
+      `UPDATE sellers SET ${sellerFields.join(', ')}, updated_at=NOW() WHERE id=$${sellerParams.length}`,
+      sellerParams,
+    );
   }
 
   res.json({ message: 'Profile updated' });
@@ -231,12 +309,22 @@ settingsRouter.patch('/billing', ah(async (req: AuthedRequest, res) => {
   const sellerId = sellerIdOf(req);
   const { bank_account_name, bank_account_number, bank_ifsc } = req.body;
 
-  const fields = [];
-  const params = [];
-  if (bank_account_name !== undefined) { params.push(bank_account_name); fields.push(`bank_account_name=$${params.length}`); }
-  if (bank_account_number !== undefined) { params.push(bank_account_number); fields.push(`bank_account_number=$${params.length}`); }
-  if (bank_ifsc !== undefined) { params.push(bank_ifsc); fields.push(`bank_ifsc=$${params.length}`); }
-  
+  // Same rules Master Admin applies in Onboard & Approve — a settlement account
+  // that fails there must not be storable from here.
+  const incoming: Record<string, unknown> = {
+    bank_account_name,
+    bank_account_number: checkIdentifier('bankAccount', bank_account_number),
+    bank_ifsc: checkIdentifier('ifsc', bank_ifsc),
+  };
+
+  const fields: string[] = [];
+  const params: unknown[] = [];
+  for (const [column, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    params.push(value);
+    fields.push(`${column}=$${params.length}`);
+  }
+
   if (fields.length) {
     params.push(sellerId);
     await query(`UPDATE sellers SET ${fields.join(', ')} WHERE id=$${params.length}`, params);

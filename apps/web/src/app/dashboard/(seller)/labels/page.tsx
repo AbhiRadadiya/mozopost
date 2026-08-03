@@ -14,6 +14,33 @@ const TEMPLATES = [
   { id: 7, name: "XpressBees", desc: "Official XpressBees design" },
 ];
 
+/**
+ * Placeholder data for the template previews below.
+ *
+ * These previews illustrate the layout only — they must never contain real
+ * seller, customer, AWB or order data. Everything lives here so there is a
+ * single place to check.
+ */
+const SAMPLE = {
+  brandName: "YOUR BRAND",
+  courier: "COURIER",
+  customerName: "Sample Customer",
+  address: "123 Sample Street, Demo Area, New Delhi 110001",
+  pincode: "110001",
+  phone: "9000000000",
+  product: "Sample Product - Demo Item",
+  sku: "SKU-0001",
+  awb: "SAMPLE0000000001",
+  orderId: "SAMPLE001",
+  invoiceNo: "INV-SAMPLE-001",
+  amount: "499.00",
+  weight: "0.50",
+  date: "01-01-2026",
+  dateLong: "01 Jan 2026",
+  dateIso: "2026-01-01",
+  dateTime: "01 Jan 26 | 10:00 AM",
+};
+
 const PALETTE = [
   { id: "brand", icon: "✧", label: "Brand / Logo" },
   { id: "name", icon: "👤", label: "Ship To Name" },
@@ -29,19 +56,19 @@ const PALETTE = [
 ];
 
 const META: Record<string, any> = {
-  brand: { kind: "text", text: "MozoPost Shipping", big: true },
-  name: { kind: "text", text: "Simran Simran", bold: true },
+  brand: { kind: "text", text: SAMPLE.brandName, big: true },
+  name: { kind: "text", text: SAMPLE.customerName, bold: true },
   address: {
     kind: "text",
-    text: "B-113 Rajveer colony, Delhi 110096",
+    text: SAMPLE.address,
     small: true,
   },
-  cod: { kind: "text", text: "COD ₹ 698.00", box: true, bold: true },
-  order: { kind: "text", text: "Order: 184785" },
-  awb: { kind: "barcode", text: "CMDC0004156753" },
+  cod: { kind: "text", text: `COD ₹ ${SAMPLE.amount}`, box: true, bold: true },
+  order: { kind: "text", text: `Order: ${SAMPLE.orderId}` },
+  awb: { kind: "barcode", text: SAMPLE.awb },
   qr: { kind: "qr" },
-  weight: { kind: "text", text: "Weight: 0.40 kg" },
-  courier: { kind: "text", text: "EKART", bold: true },
+  weight: { kind: "text", text: `Weight: ${SAMPLE.weight} kg` },
+  courier: { kind: "text", text: SAMPLE.courier, bold: true },
   table: { kind: "table" },
   divider: { kind: "divider" },
 };
@@ -141,7 +168,7 @@ export default function LabelsPage() {
           });
           setSettings((p: any) => ({ ...p, label_image_url: data.url }));
         } catch (err) {
-          setUploadImageError("Failed to upload image");
+          setUploadImageError(apiErrorMessage(err));
         } finally {
           setUploadingImage(false);
         }
@@ -210,10 +237,10 @@ export default function LabelsPage() {
     "MozoPost Standard";
 
   const renderFakeLabel = (templateId: number) => {
-    const name = "Simran Simran";
-    const addr = "B-113 Rajveer colony, Delhi 110096";
-    const phone = "9876543210";
-    const product = "Women's Pack of 3 Pure Cotton...";
+    const name = SAMPLE.customerName;
+    const addr = SAMPLE.address;
+    const phone = SAMPLE.phone;
+    const product = SAMPLE.product;
 
     const Barcode = ({ text }: { text?: string }) => (
       <div>
@@ -240,8 +267,8 @@ export default function LabelsPage() {
           <div className="flex items-center justify-between p-[10px_12px] border-b border-[#000]">
             <div className="text-[13px] font-[800] leading-[1.1]">
               {settings?.show_brand_name
-                ? settings.brand_name || "WOMEN\nATTIRE"
-                : "WOMEN\nATTIRE"}
+                ? settings.brand_name || SAMPLE.brandName
+                : SAMPLE.brandName}
             </div>
             <div className="text-center">
               <div className="text-[14px] font-[800] tracking-[0.5px]">
@@ -255,11 +282,11 @@ export default function LabelsPage() {
           </div>
           <div className="p-[8px_12px] border-b border-[#000]">
             <div className="text-[10px] font-[700] text-center mb-[5px]">
-              AWB# 41332221588194
+              AWB# {SAMPLE.awb}
             </div>
             <Barcode />
             <div className="text-[9px] text-center mt-[3px]">
-              AWB# 41332221588194
+              AWB# {SAMPLE.awb}
             </div>
           </div>
           <div className="grid grid-cols-[1.3fr_1fr] border-b border-[#000]">
@@ -271,24 +298,24 @@ export default function LabelsPage() {
               {settings?.show_mobile && (
                 <div className="font-[700] mt-[3px]">Phone: {phone}</div>
               )}
-              <div className="font-[700]">PIN - 533287</div>
+              <div className="font-[700]">PIN - {SAMPLE.pincode}</div>
             </div>
             <div className="p-[10px] text-[11px] leading-[1.6]">
               <div className="font-[700]">COD</div>
-              <div className="font-[800]">INR 999.00</div>
+              <div className="font-[800]">INR {SAMPLE.amount}</div>
               <div className="mt-[6px] text-[9px]">Date</div>
-              <div className="text-[9px]">15 Apr 26 | 11:21 AM</div>
+              <div className="text-[9px]">{SAMPLE.dateTime}</div>
             </div>
           </div>
           <div className="grid grid-cols-[1.3fr_1fr] border-b border-[#000] items-center">
             <div className="p-[10px] border-r border-[#000] text-[10px] font-[700]">
               Seller:{" "}
               {settings?.show_brand_name
-                ? settings.brand_name || "WOMEN ATTIRE"
-                : "WOMEN ATTIRE"}
+                ? settings.brand_name || SAMPLE.brandName
+                : SAMPLE.brandName}
             </div>
             <div className="p-[8px_10px] text-center">
-              <Barcode text="154858" />
+              <Barcode text={SAMPLE.orderId} />
             </div>
           </div>
           <div className="grid grid-cols-[1fr_40px_60px_60px] text-[9px] font-[700] border-b border-[#000]">
@@ -300,8 +327,8 @@ export default function LabelsPage() {
           <div className="grid grid-cols-[1fr_40px_60px_60px] text-[9px]">
             <div className="p-[6px]">{product}</div>
             <div className="p-[6px]">1</div>
-            <div className="p-[6px]">₹999.00</div>
-            <div className="p-[6px]">₹999.00</div>
+            <div className="p-[6px]">₹{SAMPLE.amount}</div>
+            <div className="p-[6px]">₹{SAMPLE.amount}</div>
           </div>
         </div>
       );
@@ -318,23 +345,23 @@ export default function LabelsPage() {
             <div>
               <div className="text-[15px] font-[800]">CASH ON DELIVERY</div>
               <div className="text-[10px] font-[700] mt-[9px]">
-                Amount To Collect - ₹ 698.00
+                Amount To Collect - ₹ {SAMPLE.amount}
               </div>
               <div className="text-[10px] mt-[6px]">
-                Order Date: 18 Jun 2026
+                Order Date: {SAMPLE.dateLong}
               </div>
-              <div className="text-[10px] mt-[6px]">Weight: 0.40 kg</div>
+              <div className="text-[10px] mt-[6px]">Weight: {SAMPLE.weight} kg</div>
             </div>
             <div className="text-center">
               <div className="w-[62px] h-[62px] border-[3px] border-black bg-[repeating-conic-gradient(#000_0%_25%,#fff_0%_50%)] bg-[length:9px_9px] mx-auto"></div>
               <div className="text-[10px] font-[700] mt-[4px]">EKART</div>
             </div>
           </div>
-          <div className="text-[9px] text-right mt-[2px]">CMDC0004156753</div>
+          <div className="text-[9px] text-right mt-[2px]">{SAMPLE.awb}</div>
           <div className="mt-[8px]">
             <Barcode />
           </div>
-          <div className="text-[11px] font-[700] mt-[5px]">Order: 184785</div>
+          <div className="text-[11px] font-[700] mt-[5px]">Order: {SAMPLE.orderId}</div>
           <div className="border border-[#000] mt-[14px]">
             <div className="grid grid-cols-[38px_1fr_42px] bg-[#f3dfe3] text-[9px] font-[700] text-center border-b border-[#000]">
               <div className="p-[5px] border-r border-[#000]">Sr No</div>
@@ -352,7 +379,7 @@ export default function LabelsPage() {
             </div>
           </div>
           <div className="mt-[16px] text-center">
-            <Barcode text="CMDC0004156753" />
+            <Barcode text={SAMPLE.awb} />
           </div>
         </div>
       );
@@ -364,8 +391,8 @@ export default function LabelsPage() {
           <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
             <div className="p-[12px] border-r-[2px] border-[#000] text-[16px] font-[800]">
               {settings?.show_brand_name
-                ? settings.brand_name || "Herbal Products"
-                : "Herbal Products"}
+                ? settings.brand_name || SAMPLE.brandName
+                : SAMPLE.brandName}
             </div>
             <div className="p-[12px] text-center">
               <div className="text-[15px] font-[800] tracking-[1px]">
@@ -378,28 +405,28 @@ export default function LabelsPage() {
           </div>
           <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
             <div className="p-[12px] border-r-[2px] border-[#000] text-center">
-              <Barcode text="13630511683253" />
+              <Barcode text={SAMPLE.awb} />
             </div>
             <div className="p-[12px] text-center flex flex-col justify-center">
               <div className="text-[14px] font-[800]">(COD)</div>
-              <div className="text-[16px] font-[800] mt-[6px]">Rs. 599.00</div>
+              <div className="text-[16px] font-[800] mt-[6px]">Rs. {SAMPLE.amount}</div>
             </div>
           </div>
           <div className="grid grid-cols-[1.1fr_1fr] border-b-[2px] border-[#000] text-[10px]">
             <div className="p-[10px] border-r-[2px] border-[#000] leading-[1.5]">
               <div className="flex justify-between">
                 <span>Deliver To:</span>
-                <b>MEE/PCK</b>
+                <b>&mdash;</b>
               </div>
               <div className="font-[800] mt-[4px]">{name}</div>
               <div className="font-[700]">Contact: {phone}</div>
               <div className="font-[700] mt-[3px]">Address: {addr}</div>
             </div>
             <div className="p-[10px] leading-[1.7]">
-              <div>Order Id: 21017686</div>
-              <div>Ref./Invoice#: #1635</div>
-              <div>Date: 20-06-2026</div>
-              <div>Weight: 0.20 kg</div>
+              <div>Order Id: {SAMPLE.orderId}</div>
+              <div>Ref./Invoice#: {SAMPLE.invoiceNo}</div>
+              <div>Date: {SAMPLE.date}</div>
+              <div>Weight: {SAMPLE.weight} kg</div>
             </div>
           </div>
           <div className="grid grid-cols-[1fr_50px_36px_70px] text-[9px] font-[700] border-b border-[#000]">
@@ -414,14 +441,14 @@ export default function LabelsPage() {
             </div>
             <div className="p-[6px] border-r border-[#000]"></div>
             <div className="p-[6px] border-r border-[#000] text-center">1</div>
-            <div className="p-[6px] text-right">599.00</div>
+            <div className="p-[6px] text-right">{SAMPLE.amount}</div>
           </div>
           <div className="grid grid-cols-[1fr_36px_70px] text-[9px] font-[700]">
             <div className="p-[6px] border-r border-[#000] text-right">
               Total
             </div>
             <div className="p-[6px] border-r border-[#000] text-center">1</div>
-            <div className="p-[6px] text-right">Rs.599.00</div>
+            <div className="p-[6px] text-right">Rs.{SAMPLE.amount}</div>
           </div>
         </div>
       );
@@ -432,8 +459,8 @@ export default function LabelsPage() {
         <div className="w-[380px] h-[560px] bg-white border border-[#000] text-black font-[Arial,sans-serif]">
           <div className="border-b border-[#000] p-[6px_10px] text-[11px] font-[700]">
             {settings?.show_brand_name
-              ? settings.brand_name || "herbal products"
-              : "herbal products"}
+              ? settings.brand_name || SAMPLE.brandName
+              : SAMPLE.brandName}
           </div>
           <div className="p-[10px]">
             <div className="flex justify-between items-start">
@@ -455,15 +482,15 @@ export default function LabelsPage() {
             <div className="flex justify-between gap-[12px] mt-[10px]">
               <div className="text-[10px] leading-[1.7]">
                 <div>
-                  AWB: <b>SF3117462190SFS</b>
+                  AWB: <b>{SAMPLE.awb}</b>
                 </div>
                 <div>Route Code:</div>
                 <div>
-                  Weight: <b>0.40 kg</b>
+                  Weight: <b>{SAMPLE.weight} kg</b>
                 </div>
               </div>
               <div className="shrink-0 self-start w-[120px]">
-                <Barcode text="Order: 2732" />
+                <Barcode text={`Order: ${SAMPLE.orderId}`} />
               </div>
             </div>
             <div className="border border-[#000] mt-[10px]">
@@ -488,7 +515,7 @@ export default function LabelsPage() {
               Payment Mode: COD
             </div>
             <div className="text-[10px] font-[700]">
-              Collectable Amount: ₹ 599.00
+              Collectable Amount: ₹ {SAMPLE.amount}
             </div>
           </div>
         </div>
@@ -505,20 +532,20 @@ export default function LabelsPage() {
           <div className="flex justify-between">
             <div className="text-[10px] leading-[1.7]">
               <div>
-                Order Date: <b>2026-06-26</b>
+                Order Date: <b>{SAMPLE.dateIso}</b>
               </div>
-              <div>Invoice No: Retail07930</div>
+              <div>Invoice No: {SAMPLE.invoiceNo}</div>
             </div>
             <div className="text-center w-[120px]">
-              <Barcode text="#ZS100671001" />
+              <Barcode text={SAMPLE.orderId} />
             </div>
           </div>
           <div className="border-t-[2px] border-[#000] my-[12px]"></div>
           <div className="flex justify-between items-start">
             <div>
               <div className="text-[22px] font-[800]">COD</div>
-              <div className="text-[14px]">Rs. 799.00</div>
-              <div className="text-[11px] mt-[4px]">DEAD WEIGHT: 0.70 kg</div>
+              <div className="text-[14px]">Rs. {SAMPLE.amount}</div>
+              <div className="text-[11px] mt-[4px]">DEAD WEIGHT: {SAMPLE.weight} kg</div>
             </div>
             <div className="text-center w-[120px]">
               <div className="text-[9px] font-[700] mb-[3px]">
@@ -526,7 +553,7 @@ export default function LabelsPage() {
               </div>
               <Barcode />
               <div className="text-[8px] mt-[3px] leading-[1.4]">
-                Awb: SF3566747685KAD
+                Awb: {SAMPLE.awb}
               </div>
             </div>
           </div>
@@ -539,7 +566,7 @@ export default function LabelsPage() {
             </div>
             <div className="grid grid-cols-[1fr_1.2fr_36px_60px] text-[9px]">
               <div className="p-[6px] border-r border-[#000] text-center">
-                171000163
+                {SAMPLE.sku}
               </div>
               <div className="p-[6px] border-r border-[#000] leading-[1.3] truncate">
                 {product}
@@ -547,7 +574,7 @@ export default function LabelsPage() {
               <div className="p-[6px] border-r border-[#000] text-center">
                 1
               </div>
-              <div className="p-[6px] text-center">Rs. 799</div>
+              <div className="p-[6px] text-center">Rs. {SAMPLE.amount}</div>
             </div>
           </div>
           <div className="text-[8px] leading-[1.5] mt-[12px]">
@@ -563,8 +590,8 @@ export default function LabelsPage() {
         <div className="w-[380px] h-[560px] bg-white border-[2px] border-dashed border-[#000] p-[12px] text-black font-[Arial,sans-serif]">
           <div className="text-[10px] text-right font-[700]">
             {settings?.show_brand_name
-              ? settings.brand_name || "fashion shop"
-              : "fashion shop"}
+              ? settings.brand_name || SAMPLE.brandName
+              : SAMPLE.brandName}
           </div>
           <div className="flex justify-between gap-[12px] border-b border-[#000] pb-[10px]">
             <div className="text-[10px] leading-[1.5]">
@@ -577,12 +604,12 @@ export default function LabelsPage() {
             </div>
             <div className="text-center border-l border-[#000] pl-[12px] shrink-0">
               <div className="text-[13px] font-[800]">COD</div>
-              <div className="text-[13px] font-[800]">Rs. 999</div>
-              <div className="text-[9px] mt-[4px]">Weight - 0.5 Kg</div>
+              <div className="text-[13px] font-[800]">Rs. {SAMPLE.amount}</div>
+              <div className="text-[9px] mt-[4px]">Weight - {SAMPLE.weight} Kg</div>
             </div>
           </div>
           <div className="text-[10px] font-[700] text-center mt-[10px]">
-            Order ID - 62738 Date: 25-09-2026
+            Order ID - {SAMPLE.orderId} Date: {SAMPLE.date}
           </div>
           <div className="text-center mt-[8px] flex justify-center">
             <div className="w-[180px]">
@@ -590,7 +617,7 @@ export default function LabelsPage() {
             </div>
           </div>
           <div className="text-[10px] font-[700] text-center mt-[4px] border-b border-[#000] pb-[10px]">
-            Ekart Prime - FSNC0016999522
+            Ekart Prime - {SAMPLE.awb}
           </div>
           <div className="border border-[#000] mt-[12px]">
             <div className="grid grid-cols-[1fr_36px_30px_54px_56px] text-[8px] font-[700] border-b border-[#000]">
@@ -608,8 +635,8 @@ export default function LabelsPage() {
               <div className="p-[6px] border-r border-[#000] text-center">
                 1
               </div>
-              <div className="p-[6px] border-r border-[#000]">999.00</div>
-              <div className="p-[6px]">999.00</div>
+              <div className="p-[6px] border-r border-[#000]">{SAMPLE.amount}</div>
+              <div className="p-[6px]">{SAMPLE.amount}</div>
             </div>
           </div>
           <div className="text-[7px] leading-[1.5] mt-[14px] border-t border-[#000] pt-[8px]">
@@ -625,8 +652,8 @@ export default function LabelsPage() {
           <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
             <div className="p-[12px] border-r-[2px] border-[#000] text-[16px] font-[800]">
               {settings?.show_brand_name
-                ? settings.brand_name || "Herbal Products"
-                : "Herbal Products"}
+                ? settings.brand_name || SAMPLE.brandName
+                : SAMPLE.brandName}
             </div>
             <div className="p-[12px] text-center">
               <div className="text-[17px] font-[800] tracking-[1px] mt-[4px]">
@@ -636,11 +663,11 @@ export default function LabelsPage() {
           </div>
           <div className="grid grid-cols-2 border-b-[2px] border-[#000]">
             <div className="p-[12px] border-r-[2px] border-[#000] text-center">
-              <Barcode text="13630511683253" />
+              <Barcode text={SAMPLE.awb} />
             </div>
             <div className="p-[12px] text-center flex flex-col justify-center">
               <div className="text-[14px] font-[800]">CASH ON DELIVERY</div>
-              <div className="text-[16px] font-[800] mt-[6px]">Rs. 599.00</div>
+              <div className="text-[16px] font-[800] mt-[6px]">Rs. {SAMPLE.amount}</div>
             </div>
           </div>
           <div className="grid grid-cols-[1.1fr_1fr] border-b-[2px] border-[#000] text-[10px]">
@@ -653,10 +680,10 @@ export default function LabelsPage() {
               <div className="font-[700] mt-[3px]">Address: {addr}</div>
             </div>
             <div className="p-[10px] leading-[1.7]">
-              <div>Order Id: 21017686</div>
-              <div>Ref./Invoice#: #1635</div>
-              <div>Date: 20-06-2026</div>
-              <div>Weight: 0.20 kg</div>
+              <div>Order Id: {SAMPLE.orderId}</div>
+              <div>Ref./Invoice#: {SAMPLE.invoiceNo}</div>
+              <div>Date: {SAMPLE.date}</div>
+              <div>Weight: {SAMPLE.weight} kg</div>
             </div>
           </div>
           <div className="grid grid-cols-[1fr_50px_36px_70px] text-[9px] font-[700] border-b border-[#000]">
@@ -671,21 +698,21 @@ export default function LabelsPage() {
             </div>
             <div className="p-[6px] border-r border-[#000]"></div>
             <div className="p-[6px] border-r border-[#000]">1</div>
-            <div className="p-[6px] text-right font-[700]">599.00</div>
+            <div className="p-[6px] text-right font-[700]">{SAMPLE.amount}</div>
           </div>
           <div className="grid grid-cols-[1fr_36px_70px] text-[9px] font-[700] border-b border-[#000]">
             <div className="p-[6px] border-r border-[#000]">Total</div>
             <div className="p-[6px] border-r border-[#000]">1</div>
-            <div className="p-[6px] text-right">Rs.599.00</div>
+            <div className="p-[6px] text-right">Rs.{SAMPLE.amount}</div>
           </div>
           <div className="p-[10px] text-[10px] leading-[1.5]">
             <div className="font-[800]">Return / Pickup:</div>
             <div>
               {settings?.show_brand_name
-                ? settings.brand_name || "Herbal Products"
-                : "Herbal Products"}
+                ? settings.brand_name || SAMPLE.brandName
+                : SAMPLE.brandName}
             </div>
-            <div>B-113 Rajveer colony, Delhi 110096</div>
+            <div>{SAMPLE.address}</div>
           </div>
         </div>
       );
