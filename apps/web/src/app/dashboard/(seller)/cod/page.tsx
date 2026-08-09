@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import CodRemittanceDrawer from "./CodRemittanceDrawer";
 
 const STATUS_COLOR: Record<
   string,
@@ -32,6 +33,8 @@ export default function CodReportsPage() {
   const [search, setSearch] = useState("");
   const [date, setDate] = useState("");
   const [selectedTxns, setSelectedTxns] = useState<Set<string>>(new Set());
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [selectedRemittanceId, setSelectedRemittanceId] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -71,7 +74,7 @@ export default function CodReportsPage() {
       sub: "All time COD volume",
       value: loading
         ? "..."
-        : `₹${(stats?.totalCollected || 0).toLocaleString("en-IN")}`,
+        : `₹${(stats?.totalCollected || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
       color: "#2F3A22",
       iconBg: "#F6EEDB",
       icon: "💰",
@@ -81,7 +84,7 @@ export default function CodReportsPage() {
       sub: "Awaiting settlement",
       value: loading
         ? "..."
-        : `₹${(stats?.pendingRelease || 0).toLocaleString("en-IN")}`,
+        : `₹${(stats?.pendingRelease || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
       color: "#D97706",
       iconBg: "#FFFBEB",
       icon: "⏳",
@@ -96,11 +99,11 @@ export default function CodReportsPage() {
       isDate: true,
     },
     {
-      label: "D+2 Cycle Pending",
+      label: `${(stats?.paymentCycle || "D+4").toUpperCase()} Cycle Pending`,
       sub: "In process cycle",
       value: loading
         ? "..."
-        : `₹${(stats?.d2Cycle || 0).toLocaleString("en-IN")}`,
+        : `₹${(stats?.cyclePending || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
       color: "#546B41",
       iconBg: "#EDF0E4",
       icon: "🔄",
@@ -265,13 +268,16 @@ export default function CodReportsPage() {
                 <th className="px-5 py-3.5 text-left text-[11px] font-bold text-[#8A9270] uppercase tracking-wider">
                   Status
                 </th>
+                <th className="px-5 py-3.5 text-right text-[11px] font-bold text-[#8A9270] uppercase tracking-wider">
+                  Action
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EADFC8]">
               {loading ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-5 py-12 text-center text-[#8A9270] text-sm font-medium"
                   >
                     Loading remittances...
@@ -279,7 +285,7 @@ export default function CodReportsPage() {
                 </tr>
               ) : remittances.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center">
+                  <td colSpan={8} className="px-5 py-12 text-center">
                     <div className="w-12 h-12 rounded-full bg-[#EDF0E4] flex items-center justify-center mx-auto mb-3 border border-[#CBD7B5]">
                       <svg
                         width="20"
@@ -342,6 +348,17 @@ export default function CodReportsPage() {
                           {r.status}
                         </span>
                       </td>
+                      <td className="px-5 py-4 text-right">
+                        <button
+                          onClick={() => {
+                            setSelectedRemittanceId(r.id);
+                            setDrawerOpen(true);
+                          }}
+                          className="text-[#546B41] hover:text-[#2F3A22] text-xs font-bold underline underline-offset-2 transition-colors"
+                        >
+                          View Details
+                        </button>
+                      </td>
                     </tr>
                   );
                 })
@@ -350,6 +367,15 @@ export default function CodReportsPage() {
           </table>
         </div>
       </div>
+
+      <CodRemittanceDrawer
+        open={drawerOpen}
+        remittanceId={selectedRemittanceId}
+        onClose={() => {
+          setDrawerOpen(false);
+          setTimeout(() => setSelectedRemittanceId(null), 300);
+        }}
+      />
     </div>
   );
 }

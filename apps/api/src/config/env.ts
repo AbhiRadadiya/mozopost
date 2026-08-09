@@ -56,7 +56,7 @@ export const env = {
     bluedart: { loginId: process.env.BLUEDART_LOGIN_ID || '', licenseKey: process.env.BLUEDART_LICENSE_KEY || '' },
     dtdc: { apiKey: process.env.DTDC_API_KEY || '', customerCode: process.env.DTDC_CUSTOMER_CODE || '' },
     ekart: { clientId: process.env.EKART_CLIENT_ID || '', username: process.env.EKART_USERNAME || '', password: process.env.EKART_PASSWORD || '', baseUrl: process.env.EKART_BASE_URL || 'https://app.elite.ekartlogistics.in' },
-    shadowfax: { apiKey: process.env.SHADOWFAX_API_KEY || '' },
+    shadowfax: { apiKey: process.env.SHADOWFAX_API_KEY || '', baseUrl: process.env.SHADOWFAX_BASE_URL || 'https://dale.staging.shadowfax.in/api' },
     xpressbees: { email: process.env.XPRESSBEES_EMAIL || '', password: process.env.XPRESSBEES_PASSWORD || '' },
     ecomexpress: { username: process.env.ECOMEXPRESS_USERNAME || '', password: process.env.ECOMEXPRESS_PASSWORD || '' },
     amazon_shipping: { clientId: process.env.AMAZON_SHIPPING_CLIENT_ID || '', clientSecret: process.env.AMAZON_SHIPPING_CLIENT_SECRET || '' },

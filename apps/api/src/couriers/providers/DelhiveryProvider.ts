@@ -133,7 +133,7 @@ export class DelhiveryProvider implements CourierProvider {
           pin: shipmentAddress.pincode,
           country: shipmentAddress.country || 'India',
           phone: shipmentAddress.phone,
-          order: order.order_id,
+          order: `${order.order_id}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
           payment_mode: paymentMode,
           cod_amount: order.payment_mode === 'COD' ? order.cod_amount : 0,
           total_amount: order.total_value,

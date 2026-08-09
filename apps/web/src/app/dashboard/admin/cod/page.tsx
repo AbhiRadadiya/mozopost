@@ -7,8 +7,10 @@ import { Modal } from "@/components/ui/Modal";
 interface Settlement {
   id: string;
   business_name: string;
+  payment_cycle?: string;
+  early_cod_fee_pct?: string | number;
   status: string;
-  gross_amount: string;
+  total_cod_amount: string;
   wallet_due: string;
   adjustments: string;
   credit_used: string;
@@ -16,7 +18,7 @@ interface Settlement {
   created_at: string;
 }
 
-const fmtR = (n: number) => {
+const fmtKpi = (n: number) => {
   if (n === 0) return "—";
   const a = Math.abs(n);
   let s;
@@ -26,6 +28,11 @@ const fmtR = (n: number) => {
   return (n < 0 ? "−" : "") + s;
 };
 
+const fmtAmt = (n: number) => {
+  if (n === 0) return "—";
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(n);
+};
+
 export default function CodSettlementsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -33,13 +40,7 @@ export default function CodSettlementsPage() {
 
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [search, setSearch] = useState("");
-  
-  // Net-off controls state
-  const [netoff, setNetoff] = useState({
-    enabled: true,
-    wallet: true,
-    credit: true,
-  });
+  const [kpis, setKpis] = useState({ settled30d: 0 });
 
   // UTR Modal state
   const [activeBatch, setActiveBatch] = useState<Settlement | null>(null);
@@ -47,27 +48,44 @@ export default function CodSettlementsPage() {
   const [utrMode, setUtrMode] = useState("NEFT");
   const [settling, setSettling] = useState(false);
 
+  const [activeTab, setActiveTab] = useState<"due" | "upcoming" | "history">("due");
+  const [upcomingSellers, setUpcomingSellers] = useState<any[]>([]);
+
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
       load(false);
     }, 400);
     return () => clearTimeout(delayDebounceFn);
-  }, [search]);
+  }, [search, activeTab]);
 
   useEffect(() => {
     const intervalId = setInterval(() => load(true), 15000);
     return () => clearInterval(intervalId);
-  }, [search]);
+  }, [search, activeTab]);
 
   async function load(isPolling = false) {
     if (!isPolling) setLoading(true);
     try {
-      const qs = new URLSearchParams();
-      if (search) qs.append("search", search);
-      qs.append("status", "pending"); // Show mostly pending ones? The design says "COD Settlement Batches" but doesn't have a status filter visible. I will fetch all and we can filter.
-      
-      const { data } = await api.get(`/admin/cod?${qs.toString()}`);
-      setSettlements(data.remittances || []);
+      if (activeTab === "due") {
+        const qs = new URLSearchParams();
+        if (search) qs.append("search", search);
+        qs.append("status", "pending");
+        
+        const { data } = await api.get(`/admin/cod?${qs.toString()}`);
+        setSettlements(data.remittances || []);
+        if (data.kpis) setKpis(data.kpis);
+      } else if (activeTab === "history") {
+        const qs = new URLSearchParams();
+        if (search) qs.append("search", search);
+        qs.append("status", "settled");
+        
+        const { data } = await api.get(`/admin/cod?${qs.toString()}`);
+        setSettlements(data.remittances || []);
+        if (data.kpis) setKpis(data.kpis);
+      } else {
+        const { data } = await api.get(`/admin/cod/upcoming`);
+        setUpcomingSellers(data.sellers || []);
+      }
     } catch (err) {
       if (!isPolling) setError(apiErrorMessage(err));
     } finally {
@@ -77,55 +95,43 @@ export default function CodSettlementsPage() {
 
   // Derived calculations
   const netFor = (c: Settlement) => {
-    const gross = parseFloat(c.gross_amount || c.net_amount || "0");
-    const walletDue = parseFloat(c.wallet_due || "0");
-    const creditUsed = parseFloat(c.credit_used || "0");
-    const adj = parseFloat(c.adjustments || "0");
+    const gross = parseFloat(c.total_cod_amount || c.net_amount || "0");
+    if (c.status === 'settled') {
+      return parseFloat(c.net_amount || "0");
+    }
+    const pct = parseFloat(c.early_cod_fee_pct?.toString() || "0");
+    const fee = gross * (pct / 100);
+    return gross - fee;
+  };
 
-    if (!netoff.enabled) return gross;
-    return gross - (netoff.wallet ? walletDue : 0) - (netoff.credit ? creditUsed : 0) - adj;
+  const handleSettle = async () => {
+    if (!activeBatch) return;
+    setSettling(true);
+    try {
+      await api.patch(`/admin/cod/${activeBatch.id}/status`, {
+        status: "settled",
+        utrNumber: utrValue,
+        paymentMode: utrMode,
+        netAmount: netFor(activeBatch),
+      });
+      setSuccess(`Batch settled successfully!`);
+      setActiveBatch(null);
+      load();
+    } catch (err) {
+      setError(apiErrorMessage(err));
+    } finally {
+      setSettling(false);
+    }
   };
 
   const pendingCOD = settlements.filter(s => s.status === 'pending');
   const settledCOD = settlements.filter(s => s.status === 'settled');
 
   // KPIs
-  const totalWalletFloat = 4260000; // Mocked for now, normally an aggregation of all wallets
-  const recoveredViaNetoff = pendingCOD.reduce((sum, c) => {
-    const walletDue = parseFloat(c.wallet_due || "0");
-    const creditUsed = parseFloat(c.credit_used || "0");
-    const adj = parseFloat(c.adjustments || "0");
-    return sum + (netoff.enabled ? ((netoff.wallet ? walletDue : 0) + (netoff.credit ? creditUsed : 0) + adj) : 0);
-  }, 0);
   const pendingNetPayout = pendingCOD.reduce((sum, c) => sum + netFor(c), 0);
-  const settled30d = settledCOD.reduce((sum, c) => sum + parseFloat(c.net_amount || "0"), 0) + 42000000; // Mock base to match design
+  const settled30d = kpis.settled30d;
 
-  const noToggle = (key: keyof typeof netoff, label: string, sub: string) => {
-    const on = netoff[key];
-    const toggleStyle = {
-      width: "36px", height: "20px", borderRadius: "10px",
-      background: on ? "#546b41" : "#e2e8f0",
-      position: "relative" as const, cursor: "pointer", transition: "all 0.2s"
-    };
-    const knobStyle = {
-      width: "16px", height: "16px", borderRadius: "50%",
-      background: "#fff", position: "absolute" as const, top: "2px",
-      left: on ? "18px" : "2px", transition: "all 0.2s",
-      boxShadow: "0 1px 2px rgba(0,0,0,0.1)"
-    };
-    return {
-      label, sub, toggleStyle, knobStyle,
-      onToggle: () => {
-        setNetoff(prev => ({ ...prev, [key]: !prev[key] }));
-      }
-    };
-  };
 
-  const toggles = [
-    noToggle("enabled", "COD Net-Off", "Master switch for automatic recovery"),
-    noToggle("wallet", "Wallet due recovery", "Deduct negative wallet balance"),
-    noToggle("credit", "Credit recovery", "Recover credit used from COD"),
-  ];
 
   const handleConfirmSettle = async () => {
     if (!activeBatch || !utrValue) return;
@@ -136,7 +142,8 @@ export default function CodSettlementsPage() {
       await api.patch(`/admin/cod/${activeBatch.id}/status`, {
         status: "settled",
         utrNumber: utrValue,
-        paymentMode: utrMode
+        paymentMode: utrMode,
+        netAmount: netFor(activeBatch),
       });
       setSuccess(`${activeBatch.business_name} settled successfully!`);
       setActiveBatch(null);
@@ -160,9 +167,9 @@ export default function CodSettlementsPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-[24px] font-bold tracking-tight text-[#2F3A22]">Wallet & COD Settlements</h1>
+          <h1 className="text-[24px] font-bold tracking-tight text-[#2F3A22]">COD Settlements</h1>
           <p className="text-[13px] text-[#8A9270] mt-1">
-            COD Net-Off automatically recovers wallet dues & credit before payout.
+            Manage and settle seller COD remittances.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -195,12 +202,10 @@ export default function CodSettlementsPage() {
       )}
 
       {/* KPIs */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-[13px] mt-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-[13px] mt-5">
         {[
-          { label: "Wallet float", value: fmtR(totalWalletFloat), sub: "across sellers", color: C.ink, accent: C.accent },
-          { label: "Recovered via Net-Off", value: fmtR(recoveredViaNetoff), sub: "this cycle", color: C.accent, accent: C.accent },
-          { label: "Pending net payout", value: fmtR(pendingNetPayout), sub: `${pendingCOD.length} batches to settle`, color: C.warn, accent: C.warn },
-          { label: "Settled (30d)", value: fmtR(settled30d), sub: "historical", color: C.accent, accent: C.accent },
+          { label: "Pending net payout", value: fmtKpi(pendingNetPayout), sub: `${pendingCOD.length} batches to settle`, color: C.warn, accent: C.warn },
+          { label: "Settled (30d)", value: fmtKpi(settled30d), sub: "historical", color: C.accent, accent: C.accent },
         ].map((k, i) => (
           <div key={i} className="bg-white border border-[#E2D4B8] rounded-[12px] p-4" style={{ borderTop: `2px solid ${k.accent}` }}>
             <div className="text-[11px] text-[#8A9270]">{k.label}</div>
@@ -210,137 +215,156 @@ export default function CodSettlementsPage() {
         ))}
       </div>
 
-      {/* Net-Off admin controls + formula */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-4 mt-4">
-        {/* Controls */}
-        <div className="bg-white border border-[#E2D4B8] rounded-[14px] p-5">
-          <div className="flex items-center gap-3 mb-1">
-            <span className="w-8 h-8 rounded-lg bg-[#EDF0E4] text-[#546B41] flex items-center justify-center text-[15px]">⇄</span>
-            <div className="text-[15px] font-bold text-[#2F3A22]">COD Net-Off Controls</div>
-          </div>
-          <div className="text-[12px] text-[#8A9270] mb-4">Recover dues from COD before settling to the seller's bank.</div>
-          
-          <div className="flex flex-col">
-            {toggles.map((t, i) => (
-              <div key={i} className="flex items-center justify-between py-3 border-t border-[#F0E8D6]">
-                <div>
-                  <div className="text-[13px] font-medium text-[#2F3A22]">{t.label}</div>
-                  <div className="text-[11px] text-[#8A9270] mt-0.5">{t.sub}</div>
-                </div>
-                <div onClick={t.onToggle} style={t.toggleStyle}>
-                  <span style={t.knobStyle}></span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
 
-        {/* Formula */}
-        <div className="bg-gradient-to-br from-[#EDF0E4] to-[#F6F8EF] border border-[#CBD7B5] rounded-[14px] p-5 flex flex-col">
-          <div className="text-[11px] text-[#6B7556] uppercase tracking-wider font-semibold">Net settlement formula</div>
-          <div className="font-mono text-[13.5px] text-[#3F5230] mt-3 leading-relaxed">
-            <div className="font-bold">Net COD Payout</div>
-            <div className="pl-3">= COD Collected</div>
-            <div className="pl-3 text-[#B4623F]">− Wallet Due</div>
-            <div className="pl-3 text-[#B4623F]">− Credit Used</div>
-            <div className="pl-3 text-[#A9842E]">− Adjustments</div>
-          </div>
-          <div className="mt-auto pt-4 text-[12px] text-[#6B7556]">
-            Applied to <span className="font-bold font-mono text-[#2F3A22]">{pendingCOD.length}</span> pending batches this cycle.
-          </div>
-        </div>
-      </div>
 
-      {/* Table Section */}
-      <div className="flex items-center justify-between mt-6 mb-3">
-        <div className="text-[16px] font-bold text-[#2F3A22]">COD Settlement Batches</div>
-        <div className="text-[12px] text-[#8A9270]">Net-Off applied automatically · enter UTR to pay out the net amount.</div>
+      {/* Tabs */}
+      <div className="flex border-b border-[#E2D4B8] mb-4 gap-6 mt-6">
+        <button
+          onClick={() => setActiveTab("due")}
+          className={`pb-2 text-[14px] font-bold transition-colors border-b-2 ${
+            activeTab === "due" ? "border-[#546B41] text-[#2F3A22]" : "border-transparent text-[#8A9270] hover:text-[#2F3A22]"
+          }`}
+        >
+          Due & Overdue
+        </button>
+        <button
+          onClick={() => setActiveTab("upcoming")}
+          className={`pb-2 text-[14px] font-bold transition-colors border-b-2 ${
+            activeTab === "upcoming" ? "border-[#546B41] text-[#2F3A22]" : "border-transparent text-[#8A9270] hover:text-[#2F3A22]"
+          }`}
+        >
+          Upcoming (Unbilled)
+        </button>
+        <button
+          onClick={() => setActiveTab("history")}
+          className={`pb-2 text-[14px] font-bold transition-colors border-b-2 ${
+            activeTab === "history" ? "border-[#546B41] text-[#2F3A22]" : "border-transparent text-[#8A9270] hover:text-[#2F3A22]"
+          }`}
+        >
+          History
+        </button>
       </div>
 
       <div className="bg-white border border-[#E2D4B8] rounded-[14px] overflow-hidden shadow-sm">
         <div className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead>
-              <tr className="bg-[#FAF4E6] border-b border-[#EADFC8] text-[10px] text-[#8A9270] uppercase tracking-wider">
-                <th className="px-5 py-3 font-semibold w-[25%]">Seller</th>
-                <th className="px-5 py-3 font-semibold text-right w-[15%]">Gross COD</th>
-                <th className="px-5 py-3 font-semibold text-right w-[12%]">Wallet due</th>
-                <th className="px-5 py-3 font-semibold text-right w-[12%]">Credit used</th>
-                <th className="px-5 py-3 font-semibold text-right w-[10%]">Adj.</th>
-                <th className="px-5 py-3 font-semibold text-right w-[15%]">Net payout</th>
-                <th className="px-5 py-3 w-[11%]"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F0E8D6]">
-              {loading && settlements.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-sm text-[#8A9270]">Loading batches...</td>
+          {activeTab === "upcoming" ? (
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-[#FAF4E6] border-b border-[#EADFC8] text-[10px] text-[#8A9270] uppercase tracking-wider">
+                  <th className="px-5 py-3 font-semibold w-[30%]">Seller</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[15%]">Cycle</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[15%]">Early COD Fee %</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[15%]">Unremitted Orders</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[20%]">Total COD Collected</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[20%]">Next Due Date</th>
                 </tr>
-              ) : settlements.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-sm text-[#8A9270]">No batches found.</td>
-                </tr>
-              ) : (
-                settlements.map((c) => {
-                  const gross = parseFloat(c.gross_amount || c.net_amount || "0");
-                  const walletDue = parseFloat(c.wallet_due || "0");
-                  const creditUsed = parseFloat(c.credit_used || "0");
-                  const adj = parseFloat(c.adjustments || "0");
-                  const net = netFor(c);
-
-                  const showWallet = netoff.enabled && netoff.wallet && walletDue > 0;
-                  const showCredit = netoff.enabled && netoff.credit && creditUsed > 0;
-
-                  return (
-                    <tr key={c.id} className="text-[13px] hover:bg-[#FAF4E6]/30 transition-colors group">
+              </thead>
+              <tbody className="divide-y divide-[#F0E8D6]">
+                {loading && upcomingSellers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-[#8A9270]">Loading sellers...</td>
+                  </tr>
+                ) : upcomingSellers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-[#8A9270]">No upcoming unbilled orders.</td>
+                  </tr>
+                ) : (
+                  upcomingSellers.map((seller) => (
+                    <tr key={seller.seller_id} className="text-[13px] hover:bg-[#FAF4E6]/30 transition-colors">
                       <td className="px-5 py-3">
-                        <div className="flex items-center gap-3">
-                          <div className="w-7 h-7 rounded-md bg-[#EDF0E4] text-[#546B41] flex items-center justify-center text-[10px] font-bold font-mono shrink-0">
-                            {c.business_name.substring(0, 2).toUpperCase()}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="font-semibold text-[#2F3A22] truncate">{c.business_name}</div>
-                            <div className="text-[10.5px] text-[#A59A7E] font-mono truncate">BAT-{c.id.substring(0, 4).toUpperCase()}</div>
-                          </div>
-                        </div>
+                        <div className="font-semibold text-[#2F3A22]">{seller.business_name}</div>
                       </td>
                       <td className="px-5 py-3 text-right font-mono font-semibold text-[#2F3A22]">
-                        {fmtR(gross)}
+                        {seller.payment_cycle ? seller.payment_cycle.toUpperCase().replace('D', 'D+') : "D+2"}
                       </td>
-                      <td className="px-5 py-3 text-right font-mono" style={{ color: showWallet ? C.danger : "#C4B793" }}>
-                        {showWallet ? fmtR(-walletDue) : "—"}
+                      <td className="px-5 py-3 text-right font-mono font-semibold text-[#2F3A22]">
+                        {parseFloat(seller.early_cod_fee_pct || "0") > 0 ? `${parseFloat(seller.early_cod_fee_pct)}%` : "—"}
                       </td>
-                      <td className="px-5 py-3 text-right font-mono" style={{ color: showCredit ? C.danger : "#C4B793" }}>
-                        {showCredit ? fmtR(-creditUsed) : "—"}
+                      <td className="px-5 py-3 text-right font-mono font-semibold text-[#2F3A22]">
+                        {seller.unremitted_orders}
                       </td>
-                      <td className="px-5 py-3 text-right font-mono" style={{ color: adj > 0 ? C.warn : "#C4B793" }}>
-                        {adj > 0 ? fmtR(-adj) : "—"}
+                      <td className="px-5 py-3 text-right font-mono font-semibold text-[#2F3A22]">
+                        {fmtAmt(parseFloat(seller.total_cod_collected))}
                       </td>
-                      <td className="px-5 py-3 text-right font-mono font-bold text-[#546B41]">
-                        {fmtR(net)}
-                      </td>
-                      <td className="px-5 py-3">
-                        {c.status === 'settled' ? (
-                          <span className="text-[11.5px] text-[#546B41] font-bold block text-center">✓ Paid</span>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setActiveBatch(c);
-                              setUtrValue("");
-                              setUtrMode("NEFT");
-                            }}
-                            className="w-full bg-[#546B41] text-[#FFF8EC] rounded-lg py-1.5 text-[12px] font-semibold hover:bg-[#63794E] transition-colors shadow-sm"
-                          >
-                            Settle
-                          </button>
-                        )}
+                      <td className="px-5 py-3 text-right font-mono text-[#8A9270]">
+                        {seller.next_due_date ? new Date(seller.next_due_date).toLocaleDateString() : '—'}
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                  ))
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left">
+              <thead>
+                <tr className="bg-[#FAF4E6] border-b border-[#EADFC8] text-[10px] text-[#8A9270] uppercase tracking-wider">
+                  <th className="px-5 py-3 font-semibold w-[25%]">Seller</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[20%]">Gross COD</th>
+                  <th className="px-5 py-3 font-semibold text-right w-[20%]">Net payout</th>
+                  <th className="px-5 py-3 w-[11%]"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0E8D6]">
+                {loading && settlements.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-5 py-10 text-center text-sm text-[#8A9270]">Loading batches...</td>
+                  </tr>
+                ) : settlements.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-5 py-10 text-center text-sm text-[#8A9270]">No batches found.</td>
+                  </tr>
+                ) : (
+                  settlements.map((c) => {
+                    const gross = parseFloat(c.total_cod_amount || c.net_amount || "0");
+                    const net = netFor(c);
+
+                    return (
+                      <tr key={c.id} className="text-[13px] hover:bg-[#FAF4E6]/30 transition-colors group">
+                        <td className="px-5 py-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-7 h-7 rounded-md bg-[#EDF0E4] text-[#546B41] flex items-center justify-center text-[10px] font-bold font-mono shrink-0">
+                              {c.business_name.substring(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#2F3A22] truncate">{c.business_name}</div>
+                              <div className="flex gap-2 items-center mt-0.5">
+                                <div className="text-[10px] text-[#A59A7E] font-mono border border-[#EADFC8] px-1 rounded-sm bg-[#FAF4E6]">Cycle: {c.payment_cycle || 'D2'}</div>
+                                {parseFloat(c.early_cod_fee_pct?.toString() || "0") > 0 && (
+                                  <div className="text-[10px] text-[#C06038] font-mono border border-[#EACEC3] px-1 rounded-sm bg-[#FBF0EC]">Early Fee: {c.early_cod_fee_pct}%</div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono font-semibold text-[#2F3A22]">
+                          {fmtAmt(gross)}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono font-bold text-[#546B41]">
+                          {fmtAmt(net)}
+                        </td>
+                        <td className="px-5 py-3">
+                          {c.status === 'settled' ? (
+                            <span className="text-[11.5px] text-[#546B41] font-bold block text-center">✓ Paid</span>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setActiveBatch(c);
+                                setUtrValue("");
+                                setUtrMode("NEFT");
+                              }}
+                              className="w-full bg-[#546B41] text-[#FFF8EC] rounded-lg py-1.5 text-[12px] font-semibold hover:bg-[#63794E] transition-colors shadow-sm"
+                            >
+                              Settle
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
 
@@ -367,36 +391,26 @@ export default function CodSettlementsPage() {
         ) : null}
       >
         {activeBatch && (() => {
-          const gross = parseFloat(activeBatch.gross_amount || activeBatch.net_amount || "0");
-          const walletDue = parseFloat(activeBatch.wallet_due || "0");
-          const creditUsed = parseFloat(activeBatch.credit_used || "0");
-          const adj = parseFloat(activeBatch.adjustments || "0");
+          const gross = parseFloat(activeBatch.total_cod_amount || activeBatch.net_amount || "0");
           const net = netFor(activeBatch);
-          const totalRecovered = gross - net;
+
+          const fee = gross - net;
 
           const breakdowns = [
-            { label: "COD collected", value: fmtR(gross), color: C.ink, weight: 600 }
+            { label: "COD collected", value: fmtAmt(gross), color: C.ink, weight: 600 }
           ];
-          if (netoff.enabled && netoff.wallet && walletDue > 0) breakdowns.push({ label: "Wallet due recovered", value: fmtR(-walletDue), color: C.danger, weight: 500 });
-          if (netoff.enabled && netoff.credit && creditUsed > 0) breakdowns.push({ label: "Credit recovered", value: fmtR(-creditUsed), color: C.danger, weight: 500 });
-          if (adj > 0) breakdowns.push({ label: "Adjustments", value: fmtR(-adj), color: C.warn, weight: 500 });
+
+          if (fee > 0) {
+            breakdowns.push({ label: `Early COD Fee (${activeBatch.early_cod_fee_pct}%)`, value: `-${fmtAmt(fee)}`, color: C.danger, weight: 500 });
+          }
 
           return (
             <div className="p-6">
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <div className="text-[12px] text-[#8A9270] uppercase tracking-wider font-semibold mb-1">Net Payout</div>
-                  <div className="text-[28px] font-bold font-mono text-[#546B41] leading-none">{fmtR(net)}</div>
+                  <div className="text-[28px] font-bold font-mono text-[#546B41] leading-none">{fmtAmt(net)}</div>
                 </div>
-                {totalRecovered > 0 ? (
-                  <div className="text-[11px] font-semibold font-mono text-[#546B41] bg-[#EDF0E4] border border-[#CBD7B5] rounded-full px-3 py-1">
-                    Net-Off {fmtR(totalRecovered)}
-                  </div>
-                ) : (
-                  <div className="text-[11px] font-semibold text-[#8A9270] bg-[#F3ECD8] border border-[#E2D4B8] rounded-full px-3 py-1">
-                    No dues
-                  </div>
-                )}
               </div>
 
               {/* Breakdown */}
@@ -471,10 +485,10 @@ export default function CodSettlementsPage() {
                 className={`w-full py-3 text-[14px] font-bold rounded-[9px] transition-colors ${
                   utrValue.trim()
                     ? "bg-[#546B41] text-[#FFF8EC] hover:bg-[#435534] shadow-sm"
-                    : "bg-[#ECE3CF] text-[#A59A7E] cursor-not-allowed"
+                    : "bg-[#EDF0E4] text-[#8A9270] cursor-not-allowed"
                 }`}
               >
-                {settling ? "Processing..." : utrValue.trim() ? `Confirm net payout · ${fmtR(net)}` : "Enter UTR to confirm"}
+                {settling ? "Processing..." : utrValue.trim() ? `Confirm net payout · ${fmtAmt(netFor(activeBatch))}` : "Enter UTR to confirm"}
               </button>
             </div>
           );

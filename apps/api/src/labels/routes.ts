@@ -139,15 +139,28 @@ labelSettingsRouter.get('/generate', requireAuth, requireRole('seller'), ah(asyn
   const orderIds = orderIdsParam.split(',').map(id => id.trim()).filter(Boolean);
   if (orderIds.length === 0) throw new ApiError(400, 'No valid orderIds provided');
 
-  // Load label settings
+  // Load label settings with fallback if not explicitly configured
   let settings = await queryOne(`
     SELECT ls.*, s.business_name, s.gstin, s.return_address AS seller_return_address
-    FROM label_settings ls
-    JOIN sellers s ON s.id = ls.seller_id
-    WHERE ls.seller_id = $1
+    FROM sellers s
+    LEFT JOIN label_settings ls ON s.id = ls.seller_id
+    WHERE s.id = $1
   `, [sid]);
 
-  if (!settings) throw new ApiError(400, 'Label settings not configured');
+  if (!settings) throw new ApiError(404, 'Seller not found');
+
+  // Set default settings if label_settings row doesn't exist
+  if (!settings.id) {
+    settings = {
+      ...settings,
+      show_logo: false,
+      show_brand_name: true,
+      show_gst: false,
+      show_return_addr: true,
+      show_mobile: true,
+      template_id: 1, // MozoPost Standard
+    };
+  }
 
   // Load orders with warehouse and courier info
   const orderList: any[] = await query(`

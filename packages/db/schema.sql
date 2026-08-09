@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS sellers (
   gst_constitution VARCHAR(255) DEFAULT '',
   gst_status VARCHAR(100) DEFAULT '',
   gst_address TEXT DEFAULT '',
+  early_cod_fee_pct DECIMAL(5,2) DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -310,6 +311,7 @@ CREATE TABLE IF NOT EXISTS orders (
   last_tracking_status VARCHAR(100),
   last_tracking_at TIMESTAMPTZ,
   rto_initiated_at TIMESTAMPTZ,
+  delivered_at TIMESTAMPTZ,
 
   channel VARCHAR(50) DEFAULT 'dashboard',
   created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -403,9 +405,25 @@ CREATE TABLE IF NOT EXISTS cod_remittances (
   payment_cycle VARCHAR(20) DEFAULT 'D2',
   due_date DATE,
   status cod_settlement_status DEFAULT 'pending',
+  utr_number VARCHAR(100),
+  payment_mode VARCHAR(50),
+  bank_reference VARCHAR(100),
   settled_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS cod_remittance_orders (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  remittance_id UUID REFERENCES cod_remittances(id) ON DELETE CASCADE,
+  order_id UUID REFERENCES orders(id) ON DELETE CASCADE,
+  cod_collected DECIMAL(12,2) DEFAULT 0,
+  early_cod_fee DECIMAL(12,2) DEFAULT 0,
+  other_deductions DECIMAL(12,2) DEFAULT 0,
+  net_settled DECIMAL(12,2) DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cro_remittance ON cod_remittance_orders(remittance_id);
+CREATE INDEX IF NOT EXISTS idx_cro_order ON cod_remittance_orders(order_id);
 
 -- ── TICKETS ────────────────────────────────────────────────────
 CREATE SEQUENCE IF NOT EXISTS ticket_seq START 1;

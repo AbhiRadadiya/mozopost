@@ -115,6 +115,10 @@ app.use('/api/v1/admin/credit',            adminCreditRouter);
 app.use('/api/v1/admin/base-rates',        adminRatesRouter);
 app.use('/api/v1/admin/seller-rates',      sellerRateSetupRouter);
 
+// ── Cron Endpoints ──────────────────────────────────────────
+const { codCronRouter } = require('./cod/cron');
+app.use('/api/v1/cron/cod', codCronRouter);
+
 // ── Super Admin ───────────────────────────────────────────────
 app.use('/api/v1/translations',             translationRouter);
 app.use('/api/v1/admin/translations',       adminTranslationRouter);

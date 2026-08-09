@@ -70,7 +70,7 @@ export class CourierAdapter {
 
   async book(input: BookingInput): Promise<BookingResult> {
     const lc = this.code.toLowerCase();
-    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
+    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees' || lc === 'shadowfax') {
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);
@@ -126,7 +126,7 @@ export class CourierAdapter {
 
   async track(awbNumber: string): Promise<TrackingResult> {
     const lc = this.code.toLowerCase();
-    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees') {
+    if (lc === 'ekart' || lc === 'delhivery' || lc === 'xpressbees' || lc === 'shadowfax') {
       try {
         const providerCode = this.code.toUpperCase();
         const provider = CourierFactory.getProvider(providerCode);

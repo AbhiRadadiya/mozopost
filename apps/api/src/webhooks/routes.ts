@@ -29,7 +29,7 @@ webhooksRouter.post(
        VALUES ($1,$2,$3,$4,'webhook')`,
       [order.id, status, location || '', description || status],
     );
-    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
       status, status, order.id,
     ]);
 
@@ -114,7 +114,7 @@ webhooksRouter.post(
        VALUES ($1,$2,$3,$4,'webhook')`,
       [order.id, unifiedStatus, location || '', reason || status],
     );
-    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
       unifiedStatus, status, order.id,
     ]);
 
@@ -177,7 +177,7 @@ webhooksRouter.post(
        VALUES ($1,$2,$3,$4,'webhook')`,
       [order.id, unifiedStatus, Status.Location || '', Status.Instructions || Status.Status],
     );
-    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
       unifiedStatus, Status.Status, order.id,
     ]);
 
@@ -237,7 +237,7 @@ webhooksRouter.post(
        VALUES ($1,$2,$3,$4,'webhook')`,
       [order.id, unifiedStatus, location || '', reason || status],
     );
-    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW() WHERE id = $3`, [
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
       unifiedStatus, status, order.id,
     ]);
 
