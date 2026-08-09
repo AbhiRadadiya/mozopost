@@ -20,27 +20,85 @@ function sellerIdOf(req: AuthedRequest): string {
 // ─────────────────────────────────────────────────────────────────
 returnsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   const sellerId = sellerIdOf(req);
-  const { status } = req.query;
+  const page = parseInt((req.query.page as string) || '1', 10);
+  const limit = Math.min(parseInt((req.query.limit as string) || '20', 10), 100);
+  const offset = (page - 1) * limit;
 
-  const statusFilter = status && status !== 'all'
-    ? `AND rr.status = '${String(status).replace(/'/g, "''")}'`
-    : '';
+  const filters: string[] = ['rr.seller_id = $1'];
+  const params: any[] = [sellerId];
+
+  if (req.query.status && req.query.status !== 'all') {
+    const statuses = (req.query.status as string).split(',');
+    if (statuses.length === 1) {
+      params.push(statuses[0]);
+      filters.push(`rr.status = $${params.length}`);
+    } else {
+      const placeholders = statuses.map(s => {
+        params.push(s);
+        return `$${params.length}`;
+      });
+      filters.push(`rr.status IN (${placeholders.join(', ')})`);
+    }
+  }
+
+  if (req.query.courierId) {
+    params.push(req.query.courierId);
+    filters.push(`rr.courier_id = $${params.length}`);
+  }
+  if (req.query.startDate) {
+    params.push(`${req.query.startDate} 00:00:00`);
+    filters.push(`rr.created_at >= $${params.length}`);
+  }
+  if (req.query.endDate) {
+    params.push(`${req.query.endDate} 23:59:59`);
+    filters.push(`rr.created_at <= $${params.length}`);
+  }
+  if (req.query.search) {
+    params.push(`%${req.query.search}%`);
+    filters.push(`(o.mozopost_order_id ILIKE $${params.length} OR o.awb_number ILIKE $${params.length} OR rr.return_id ILIKE $${params.length})`);
+  }
+
+  const where = filters.join(' AND ');
+
+  if (req.query.export === 'true') {
+    const rows = await query(
+      `SELECT rr.*, 
+              o.consignee_name, o.consignee_email, o.consignee_phone,
+              o.mozopost_order_id, o.shopify_order_id, o.awb_number,
+              c.name AS courier_name,
+              w.address_line1 AS warehouse_address, w.name AS warehouse_name
+       FROM return_requests rr
+       LEFT JOIN orders o ON o.id = rr.order_id
+       LEFT JOIN couriers c ON c.id = rr.courier_id
+       LEFT JOIN warehouses w ON w.id = rr.warehouse_id
+       WHERE ${where}
+       ORDER BY rr.created_at DESC LIMIT 5000`,
+      params
+    );
+    return res.json({ data: rows, meta: { total: rows.length, page: 1, limit: rows.length, totalPages: 1 } });
+  }
+
+  const totalRow = await queryOne<{ count: string }>(
+    `SELECT COUNT(*)::text as count FROM return_requests rr LEFT JOIN orders o ON o.id = rr.order_id WHERE ${where}`,
+    params
+  );
+  const total = parseInt(totalRow?.count || '0', 10);
 
   const rows = await query(
     `SELECT rr.*, 
             o.consignee_name, o.consignee_email, o.consignee_phone,
-            o.mozopost_order_id, o.shopify_order_id,
+            o.mozopost_order_id, o.shopify_order_id, o.awb_number,
             c.name AS courier_name,
             w.address_line1 AS warehouse_address, w.name AS warehouse_name
      FROM return_requests rr
      LEFT JOIN orders o ON o.id = rr.order_id
      LEFT JOIN couriers c ON c.id = rr.courier_id
      LEFT JOIN warehouses w ON w.id = rr.warehouse_id
-     WHERE rr.seller_id = $1 ${statusFilter}
-     ORDER BY rr.created_at DESC`,
-    [sellerId]
+     WHERE ${where}
+     ORDER BY rr.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset]
   );
-  res.json({ returns: rows });
+  res.json({ returns: rows, data: rows, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } });
 }));
 
 // ─────────────────────────────────────────────────────────────────

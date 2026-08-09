@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useRouter } from "next/navigation";
 import { Modal } from "@/components/ui/Modal";
+import {
+  OnboardApproveModal,
+  StaffOption,
+} from "@/components/onboarding/OnboardApproveModal";
 
 interface Merchant {
   id: string;
@@ -20,6 +24,21 @@ interface Merchant {
   order_count: string;
   gmv: string;
   rto_count: string;
+  // Seller details + commercial terms — what the Edit modal prefills from.
+  phone: string | null;
+  pan: string | null;
+  aadhaar_number: string | null;
+  aadhaar_front_url: string | null;
+  aadhaar_back_url: string | null;
+  pan_front_url: string | null;
+  bank_account_name: string | null;
+  bank_account_number: string | null;
+  bank_ifsc: string | null;
+  payment_cycle: string | null;
+  billing_mode: string | null;
+  is_prime: boolean | null;
+  account_manager_id: string | null;
+  sales_manager_id: string | null;
 }
 
 export default function SellersPage() {
@@ -36,6 +55,16 @@ export default function SellersPage() {
   const [sellerStats, setSellerStats] = useState<any>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
+  /**
+   * The Onboard & Approve modal, reused in edit mode. Kept in its own state so
+   * it can sit alongside the seller-detail / onboard modal without either
+   * clobbering the other.
+   */
+  const [editSeller, setEditSeller] = useState<Merchant | null>(null);
+  const [staff, setStaff] = useState<StaffOption[]>([]);
+  /** Super Admin → Global Settings → default_payment_cycle. */
+  const [platformCycle, setPlatformCycle] = useState<string>("D2");
+
   // Onboard State
   const [onboardForm, setOnboardForm] = useState({
     businessName: "",
@@ -48,21 +77,37 @@ export default function SellersPage() {
   });
   const [onboardLoading, setOnboardLoading] = useState(false);
 
-  useEffect(() => {
-    load();
-  }, []);
-
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get("/admin/merchants");
+      // Staff and the platform cycle default feed the Edit modal — fetched here
+      // so opening it never shows an empty manager list or the wrong default.
+      const [{ data }, staffRes, defaultsRes] = await Promise.all([
+        api.get("/admin/merchants"),
+        api.get("/admin/staff").catch(() => ({ data: { staff: [] } })),
+        api.get("/admin/platform-defaults").catch(() => ({ data: {} })),
+      ]);
       setMerchants(data.merchants);
+      if (defaultsRes.data?.defaultPaymentCycle) {
+        setPlatformCycle(defaultsRes.data.defaultPaymentCycle);
+      }
+      setStaff(
+        (staffRes.data.staff || []).map((s: any) => ({
+          id: s.id,
+          name: [s.first_name, s.last_name].filter(Boolean).join(" ") || s.email,
+          email: s.email,
+        })),
+      );
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   async function openSellerModal(seller: Merchant) {
     setSelectedSeller(seller);
@@ -227,7 +272,7 @@ export default function SellersPage() {
 
         {/* ── Table ── */}
         <div className="bg-white border border-[#E2D4B8] rounded-[14px] mt-[18px] overflow-hidden">
-          <div className="grid grid-cols-[1.5fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.8fr_56px] gap-[10px] px-[18px] py-[13px] bg-[#FAF4E6] border-b border-[#EADFC8] text-[10.5px] text-[#8A9270] uppercase font-bold tracking-[0.5px]">
+          <div className="grid grid-cols-[1.5fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.8fr_104px] gap-[10px] px-[18px] py-[13px] bg-[#FAF4E6] border-b border-[#EADFC8] text-[10.5px] text-[#8A9270] uppercase font-bold tracking-[0.5px]">
             <span>Seller</span>
             <span>Owner</span>
             <span className="text-right">GMV</span>
@@ -277,7 +322,7 @@ export default function SellersPage() {
                 return (
                   <div
                     key={s.id}
-                    className="grid grid-cols-[1.5fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.8fr_56px] gap-[10px] items-center px-[18px] py-[13px] border-b border-[#F0E8D6] text-[13px] hover:bg-[#FAF4E6] transition-colors"
+                    className="grid grid-cols-[1.5fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.8fr_104px] gap-[10px] items-center px-[18px] py-[13px] border-b border-[#F0E8D6] text-[13px] hover:bg-[#FAF4E6] transition-colors"
                   >
                     <div className="flex items-center gap-[10px] min-w-0">
                       <div className="w-[30px] h-[30px] rounded-[8px] bg-[#EDF0E4] text-[#546B41] flex items-center justify-center text-[11px] font-bold font-mono-nb shrink-0">
@@ -331,12 +376,22 @@ export default function SellersPage() {
                       )}
                     </span>
 
-                    <button
-                      onClick={() => openSellerModal(s)}
-                      className="text-[#546B41] hover:text-[#3F5230] text-[15px] flex justify-center w-full outline-none"
-                    >
-                      ⊙
-                    </button>
+                    <div className="flex items-center justify-end gap-[6px]">
+                      <button
+                        onClick={() => setEditSeller(s)}
+                        title="Edit onboarding — cycle, billing, couriers & rates"
+                        className="border border-[#E2D4B8] bg-white text-[#546B41] rounded-[6px] px-[9px] py-[4px] text-[11.5px] font-semibold hover:border-[#546B41] hover:bg-[#EDF0E4] transition-colors outline-none"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={() => openSellerModal(s)}
+                        title="Seller details"
+                        className="text-[#546B41] hover:text-[#3F5230] text-[15px] outline-none bg-inherit"
+                      >
+                        ⊙
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -346,6 +401,22 @@ export default function SellersPage() {
       </div>
 
       {/* ===================== MODAL LAYER ===================== */}
+      {/*
+        The same Onboard & Approve form the KYC screen uses, in edit mode:
+        prefilled from this seller's stored terms, and saving re-writes only the
+        terms + rates. The KYC verdict stays where it belongs — on KYC &
+        Onboarding — so nobody can approve or un-suspend a seller from here.
+      */}
+      <OnboardApproveModal
+        mode="edit"
+        isOpen={!!editSeller}
+        seller={editSeller}
+        staff={staff}
+        platformCycle={platformCycle}
+        onClose={() => setEditSeller(null)}
+        onSaved={load}
+      />
+
       <Modal
         isOpen={!!modal}
         onClose={() => setModal(null)}

@@ -15,16 +15,61 @@ ndrRouter.get(
   '/',
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
+    const page = parseInt((req.query.page as string) || '1', 10);
+    const limit = Math.min(parseInt((req.query.limit as string) || '20', 10), 100);
+    const offset = (page - 1) * limit;
+
+    const filters: string[] = ['o.seller_id = $1', 'n.resolved_at IS NULL'];
+    const params: any[] = [sellerId];
+
+    if (req.query.courierId) {
+      params.push(req.query.courierId);
+      filters.push(`o.courier_id = $${params.length}`);
+    }
+    if (req.query.startDate) {
+      params.push(`${req.query.startDate} 00:00:00`);
+      filters.push(`n.ndr_at >= $${params.length}`);
+    }
+    if (req.query.endDate) {
+      params.push(`${req.query.endDate} 23:59:59`);
+      filters.push(`n.ndr_at <= $${params.length}`);
+    }
+    if (req.query.search) {
+      params.push(`%${req.query.search}%`);
+      filters.push(`(o.mozopost_order_id ILIKE $${params.length} OR o.awb_number ILIKE $${params.length})`);
+    }
+
+    const where = filters.join(' AND ');
+
+    if (req.query.export === 'true') {
+      const rows = await query(
+        `SELECT n.*, o.mozopost_order_id, o.awb_number, o.consignee_name, o.consignee_phone, c.name as courier_name
+         FROM ndr_records n
+         JOIN orders o ON o.id = n.order_id
+         LEFT JOIN couriers c ON c.id = o.courier_id
+         WHERE ${where}
+         ORDER BY n.ndr_at DESC LIMIT 5000`,
+        params,
+      );
+      return res.json({ data: rows, meta: { total: rows.length, page: 1, limit: rows.length, totalPages: 1 } });
+    }
+
+    const totalRow = await queryOne<{ count: string }>(
+      `SELECT COUNT(*)::text as count FROM ndr_records n JOIN orders o ON o.id = n.order_id WHERE ${where}`,
+      params
+    );
+    const total = parseInt(totalRow?.count || '0', 10);
+
     const rows = await query(
       `SELECT n.*, o.mozopost_order_id, o.awb_number, o.consignee_name, o.consignee_phone, c.name as courier_name
        FROM ndr_records n
        JOIN orders o ON o.id = n.order_id
        LEFT JOIN couriers c ON c.id = o.courier_id
-       WHERE o.seller_id = $1 AND n.resolved_at IS NULL
-       ORDER BY n.ndr_at DESC`,
-      [sellerId],
+       WHERE ${where}
+       ORDER BY n.ndr_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset],
     );
-    res.json({ ndrRecords: rows });
+    res.json({ ndrRecords: rows, data: rows, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } });
   }),
 );
 

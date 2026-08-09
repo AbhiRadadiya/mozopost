@@ -77,7 +77,7 @@ export class CourierAdapter {
         const whAddress = { 
           name: input.warehouseId ? `MZP_${input.warehouseId.replace(/-/g, '').substring(0, 20)}` : (input.originName ? `MZP_${input.originName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 20)}` : `MZP_WH_${input.originPincode || 'DEF'}`), 
           phone: input.originPhone || '9999999999', 
-          address_line1: input.originAddress || 'Warehouse', 
+          address_line1: (input.originAddress && input.originAddress.length >= 5) ? input.originAddress : `${input.originAddress || ''} Warehouse`.trim(), 
           city: input.originCity || 'City', 
           state: input.originState || 'State', 
           pincode: input.originPincode, 
@@ -86,7 +86,7 @@ export class CourierAdapter {
         const custAddress = { 
           name: input.customer.name, 
           phone: input.customer.phone, 
-          address_line1: input.shipping_address.address_line_1, 
+          address_line1: (input.shipping_address.address_line_1 && input.shipping_address.address_line_1.length >= 5) ? input.shipping_address.address_line_1 : `${input.shipping_address.address_line_1 || ''} Address`.trim(), 
           address_line2: input.shipping_address.address_line_2,
           city: input.shipping_address.city, 
           state: input.shipping_address.state, 
@@ -98,7 +98,7 @@ export class CourierAdapter {
           order_id: input.mozopostOrderId || input.orderId,
           payment_mode: input.payment_mode === 'cod' ? 'COD' : 'PREPAID',
           cod_amount: input.cod_amount,
-          total_value: input.declared_value,
+          total_value: input.declared_value > 0 ? input.declared_value : (input.items?.reduce((acc, it) => acc + ((parseFloat(it.price as any) || 0) * (parseInt(it.quantity as any, 10) || 1)), 0) || 1),
           dimensions: { length: 10, width: 10, height: 10, weight: Math.round(input.package.weight * 1000) },
           pickup_address: input.is_reverse ? custAddress : whAddress,
           delivery_address: input.is_reverse ? whAddress : custAddress,

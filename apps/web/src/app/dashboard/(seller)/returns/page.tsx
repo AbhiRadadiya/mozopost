@@ -8,6 +8,8 @@ import NewReturnDrawer from "./NewReturnDrawer";
 import CourierPickupModal from "./CourierPickupModal";
 import CancelReturnModal from "./CancelReturnModal";
 import { Modal } from "@/components/ui/Modal";
+import { FilterPopover, FilterState } from '@/components/FilterPopover';
+import * as XLSX from 'xlsx';
 
 interface ReturnRequest {
   id: string;
@@ -183,6 +185,11 @@ export default function ReturnsPage() {
   const [activeTab, setActiveTab] = useState("draft");
   const [returns, setReturns] = useState<ReturnRequest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<FilterState>({ startDate: '', endDate: '', courierId: '', paymentMode: '' });
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState<any>(null);
+  const [couriers, setCouriers] = useState<any[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [bulkShipModal, setBulkShipModal] = useState<{ open: boolean; ids: string[] }>({ open: false, ids: [] });
   const [courierModalReturn, setCourierModalReturn] =
@@ -209,12 +216,23 @@ export default function ReturnsPage() {
     }).length;
   };
 
+  useEffect(() => {
+    api.get('/couriers').then(r => setCouriers(r.data.couriers?.filter((c: any) => c.is_enabled !== false) || []));
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setSelected([]);
     try {
-      const { data } = await api.get(`/returns?status=${activeTab}`);
+      const params: any = { status: activeTab, limit: 20, page };
+      if (search) params.search = search;
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      
+      const { data } = await api.get(`/returns`, { params });
       setReturns(data.returns);
+      if (data.meta) setMeta(data.meta);
     } catch (err) {
       setToast({
         open: true,
@@ -224,7 +242,43 @@ export default function ReturnsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab]);
+  }, [activeTab, page, search, filters]);
+
+  const handleExport = async () => {
+    try {
+      const params: any = { status: activeTab };
+      if (search) params.search = search;
+      if (filters.courierId) params.courierId = filters.courierId;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+      params.export = 'true';
+      
+      const { data } = await api.get('/returns', { params });
+      if (!data.data || data.data.length === 0) {
+        alert('No data to export');
+        return;
+      }
+      
+      const rows = data.data.map((o: any) => ({
+        'Return ID': o.return_id,
+        'Order ID': o.shopify_order_id || o.mozopost_order_id,
+        'AWB Number': o.awb_number || '',
+        'Courier': o.courier_name || '',
+        'Status': o.status,
+        'Date': new Date(o.created_at).toLocaleDateString(),
+        'Customer Name': o.consignee_name,
+        'Customer Phone': o.consignee_phone,
+        'Reason': o.return_reason,
+      }));
+      
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Returns");
+      XLSX.writeFile(wb, `Returns_Export_${new Date().toISOString().split('T')[0]}.csv`, { bookType: 'csv' });
+    } catch (err) {
+      alert('Export failed');
+    }
+  };
 
   useEffect(() => {
     load();
@@ -265,25 +319,47 @@ export default function ReturnsPage() {
         {/* Main Card */}
         <div className="bg-white rounded-2xl border border-[#EADFC8] shadow-sm overflow-hidden">
           {/* Tab Bar */}
-          <div className="flex overflow-x-auto border-b border-[#EADFC8]">
-            {TABS.map((tab) => (
-              <button
-                key={tab.value}
-                onClick={() => setActiveTab(tab.value)}
-                className={`flex-shrink-0 flex items-center gap-2 px-5 py-3.5 text-sm font-semibold transition-colors border-b-2 whitespace-nowrap ${
-                  activeTab === tab.value
-                    ? "border-[#546B41] text-[#546B41] bg-[#F6F3ED]"
-                    : "border-transparent text-[#8A9270] hover:text-[#2F3A22] hover:bg-[#FAF7F2]"
-                }`}
-              >
-                {tab.label}
-                {activeTab === tab.value && returns.length > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#546B41] text-white rounded-full leading-none">
-                    {returns.length}
-                  </span>
-                )}
-              </button>
-            ))}
+          <div className="flex items-center justify-between border-b border-[#EADFC8]">
+            <div className="flex overflow-x-auto">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.value}
+                  onClick={() => setActiveTab(tab.value)}
+                  className={`flex-shrink-0 flex items-center gap-2 px-5 py-3.5 text-sm font-semibold transition-colors border-b-2 whitespace-nowrap ${
+                    activeTab === tab.value
+                      ? "border-[#546B41] text-[#546B41] bg-[#F6F3ED]"
+                      : "border-transparent text-[#8A9270] hover:text-[#2F3A22] hover:bg-[#FAF7F2]"
+                  }`}
+                >
+                  {tab.label}
+                  {activeTab === tab.value && returns.length > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#546B41] text-white rounded-full leading-none">
+                      {returns.length}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-3 px-4 py-2">
+              <div className="relative">
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && load()}
+                  type="text"
+                  placeholder="Search..."
+                  className="bg-white border border-[#EADFC8] rounded-lg pl-8 pr-3 py-1.5 text-sm outline-none focus:border-[#546B41] w-48"
+                />
+                <span className="absolute left-2.5 top-1.5 text-[#8A9270]">⌕</span>
+              </div>
+              <FilterPopover 
+                couriers={couriers} 
+                filters={filters} 
+                setFilters={setFilters} 
+                onApply={() => { setPage(1); load(); }} 
+              />
+            </div>
           </div>
 
           {/* Inline Action Bar */}
@@ -361,8 +437,8 @@ export default function ReturnsPage() {
                   ✕ Cancel Returns ({cancelableSelectedCount(selected)})
                 </button>
                 <button
-                  onClick={() => alert("Exporting selected returns...")}
-                  className="bg-white border border-[#E2D4B8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5"
+                  onClick={handleExport}
+                  className="bg-white border border-[#EADFC8] hover:border-[#546B41] text-[#2F3A22] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors shadow-sm flex items-center gap-1.5"
                 >
                   ↧ Export
                 </button>
