@@ -15,24 +15,13 @@ codCronRouter.post(
         o.seller_id,
         o.delivered_at,
         s.payment_cycle,
-        s.early_cod_fee_pct,
+        COALESCE(pc.charge_pct, 0) as charge_pct,
         o.cod_amount,
         o.cod_charge,
-        (COALESCE(o.delivered_at, o.updated_at) + (
-          CASE 
-            WHEN s.payment_cycle = 'D1' THEN 1
-            WHEN s.payment_cycle = 'D2' THEN 2
-            WHEN s.payment_cycle = 'D3' THEN 3
-            WHEN s.payment_cycle = 'D4' THEN 4
-            WHEN s.payment_cycle = 'D5' THEN 5
-            WHEN s.payment_cycle = 'D6' THEN 6
-            WHEN s.payment_cycle = 'D7' THEN 7
-            WHEN s.payment_cycle = 'weekly' THEN 7
-            ELSE 2
-          END
-        ) * interval '1 day')::date AS due_date
+        (COALESCE(o.delivered_at, o.updated_at) + (COALESCE(pc.settlement_days, 2) * interval '1 day'))::date AS due_date
       FROM orders o
       JOIN sellers s ON s.id = o.seller_id
+      LEFT JOIN payment_cycles pc ON pc.name = s.payment_cycle
       WHERE o.payment_mode = 'cod'
         AND o.status = 'delivered'
         AND NOT EXISTS (SELECT 1 FROM cod_remittance_orders cro WHERE cro.order_id = o.id)
@@ -65,15 +54,15 @@ codCronRouter.post(
     for (const sellerId of Object.keys(sellerGroups)) {
       const orders = sellerGroups[sellerId];
       
-      const earlyCodFeePct = parseFloat(orders[0].early_cod_fee_pct || 0);
+      const chargePct = parseFloat(orders[0].charge_pct || 0);
       let totalCodAmount = 0;
       let netAmount = 0;
 
       const remittanceOrders = orders.map((o: any) => {
         const codCollected = parseFloat(o.cod_amount) || 0;
-        const earlyCodFee = (codCollected * earlyCodFeePct) / 100;
+        const cycleCharge = (codCollected * chargePct) / 100;
         const otherDeductions = parseFloat(o.cod_charge) || 0;
-        const netSettled = codCollected - earlyCodFee - otherDeductions;
+        const netSettled = codCollected - cycleCharge - otherDeductions;
         
         totalCodAmount += codCollected;
         netAmount += netSettled;
@@ -81,7 +70,7 @@ codCronRouter.post(
         return {
           orderId: o.order_id,
           codCollected,
-          earlyCodFee,
+          cycleCharge,
           otherDeductions,
           netSettled
         };
@@ -102,7 +91,7 @@ codCronRouter.post(
           INSERT INTO cod_remittance_orders 
           (remittance_id, order_id, cod_collected, early_cod_fee, other_deductions, net_settled)
           VALUES ($1, $2, $3, $4, $5, $6)
-        `, [remittance.id, ro.orderId, ro.codCollected, ro.earlyCodFee, ro.otherDeductions, ro.netSettled]);
+        `, [remittance.id, ro.orderId, ro.codCollected, ro.cycleCharge, ro.otherDeductions, ro.netSettled]);
       }
       
       generatedBatches++;

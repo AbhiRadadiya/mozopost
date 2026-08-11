@@ -33,6 +33,7 @@ import { paymentsRouter } from './payments/routes';
 import { adminRatesRouter, sellerRatesRouter, superAdminRatesRouter } from './rates/routes';
 import { sellerRateSetupRouter } from './rates/seller-rate-setup';
 import { returnsRouter } from './returns/routes';
+import { paymentCyclesSuperAdminRouter } from './admin/payment-cycles';
 import { startStuckBookingSweeper } from './orders/stuck-booking-recovery';
 import { pool } from './db/pool';
 
@@ -130,6 +131,7 @@ app.use('/api/v1/super-admin',             superAdminRouter);
 app.use('/api/v1/super-admin/roles',       rolesRouter);
 app.use('/api/v1/super-admin/risk',        riskRouter);
 app.use('/api/v1/super-admin/rates',       superAdminRatesRouter);
+app.use('/api/v1/super-admin/payment-cycles', paymentCyclesSuperAdminRouter);
 
 app.use((req, res) => res.status(404).json({ error: `Not found: ${req.method} ${req.path}` }));
 app.use(errorHandler);
