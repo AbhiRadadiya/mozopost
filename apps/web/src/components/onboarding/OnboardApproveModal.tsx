@@ -38,33 +38,10 @@ import {
   maskIdentifier,
 } from "@/lib/identifiers";
 
-/**
- * Cycles an admin can pick during onboarding — the daily range D+1…D+7 first,
- * Weekly last. Must stay in step with SELECTABLE_PAYMENT_CYCLES on the API,
- * which rejects anything outside its own list.
- */
-export const PAYMENT_CYCLES = [
-  { id: "D1", label: "D+1" },
-  { id: "D2", label: "D+2" },
-  { id: "D3", label: "D+3" },
-  { id: "D4", label: "D+4" },
-  { id: "D5", label: "D+5" },
-  { id: "D6", label: "D+6" },
-  { id: "D7", label: "D+7" },
-  { id: "weekly", label: "Weekly" },
-] as const;
+
 
 /**
- * Every value the API accepts — now exactly the pills above. The legacy 'custom'
- * cycle used to be recognised here but never offered; migration 037 retired it
- * (no seller was on it), so pill list and accepted list are the same thing.
- */
-const KNOWN_PAYMENT_CYCLES = PAYMENT_CYCLES.map((c) => c.id);
-
-/**
- * How the seller pays for freight. Only Wallet is wired into booking today —
- * Billing is selectable-but-inert on purpose, so an exec cannot pick a mode
- * that would quietly behave like the other one.
+ * How the seller pays for freight.
  */
 const BILLING_MODES = [
   {
@@ -76,8 +53,8 @@ const BILLING_MODES = [
   {
     id: "billing",
     label: "Billing (Postpaid)",
-    hint: "Ship now, settle on the billing cycle. Not active yet — wallet rules still apply.",
-    active: false,
+    hint: "Ship now, settle on the billing cycle. Freight debt is automatically recovered from COD settlements.",
+    active: true,
   },
 ] as const;
 
@@ -92,10 +69,11 @@ const BILLING_MODES = [
 export function resolvePaymentCycle(
   sellerCycle: string | null | undefined,
   platformDefault: string,
+  selectableCycles: any[]
 ): string {
   if (!sellerCycle) return platformDefault;
-  const match = KNOWN_PAYMENT_CYCLES.find((c) => c.toLowerCase() === sellerCycle.toLowerCase());
-  return match ?? platformDefault;
+  const match = selectableCycles.find((c) => c.name.toLowerCase() === sellerCycle.toLowerCase());
+  return match ? match.name : platformDefault;
 }
 
 export interface StaffOption {
@@ -223,6 +201,7 @@ interface Props {
   staff: StaffOption[];
   /** Super Admin → Global Settings → default_payment_cycle. */
   platformCycle: string;
+  selectableCycles: any[];
   onClose: () => void;
   /** Refresh the parent list after a successful save. */
   onSaved: () => void | Promise<void>;
@@ -236,6 +215,7 @@ export function OnboardApproveModal({
   seller,
   staff,
   platformCycle,
+  selectableCycles,
   onClose,
   onSaved,
   onReject,
@@ -294,13 +274,13 @@ export function OnboardApproveModal({
     setWarehouseCount(0);
     setRateDrafts({});
     setSlabFilter(SLAB_FILTER_ALL);
-    setPaymentCycle(resolvePaymentCycle(seller.payment_cycle, platformCycle));
+    setPaymentCycle(resolvePaymentCycle(seller.payment_cycle, platformCycle, selectableCycles));
     setBillingMode(seller.billing_mode === "billing" ? "billing" : "wallet");
     setIsPrime(seller.is_prime === true);
     setAccountManager(seller.account_manager_id || "");
     setSalesManager(seller.sales_manager_id || "");
     setError("");
-  }, [isOpen, seller, platformCycle]);
+  }, [isOpen, seller, platformCycle, selectableCycles]);
 
   const enabledCourierCount = Object.values(rateDrafts).filter(
     (d) => d.enabled && slabsFor(d, slabFilter).length > 0,
@@ -768,17 +748,17 @@ export function OnboardApproveModal({
           )}
         </div>
         <div className="flex gap-[8px] flex-wrap">
-          {PAYMENT_CYCLES.map((c) => {
-            const active = paymentCycle === c.id;
-            const isPlatformDefault = c.id === platformCycle;
+          {selectableCycles.map((c) => {
+            const active = paymentCycle === c.name;
+            const isPlatformDefault = c.name === platformCycle;
             return (
               <div
-                key={c.id}
-                onClick={() => setPaymentCycle(c.id)}
-                title={isPlatformDefault ? "Platform default" : `Set ${c.label} for this seller`}
+                key={c.name}
+                onClick={() => setPaymentCycle(c.name)}
+                title={isPlatformDefault ? "Platform default" : `Set ${c.display_name} for this seller`}
                 className={`flex items-center gap-[6px] px-[14px] py-[8px] rounded-[8px] text-[13px] font-semibold cursor-pointer border transition-colors ${active ? "bg-[#546b41] text-white border-[#546b41]" : "bg-[#faf4e6] text-[#6b7556] border-[#eadfc8] hover:bg-[#f2e6c4]"}`}
               >
-                {c.label}
+                {c.display_name}
                 {isPlatformDefault && (
                   <span
                     className={`text-[9px] font-bold uppercase tracking-wider ${active ? "text-white/70" : "text-[#a59a7e]"}`}
