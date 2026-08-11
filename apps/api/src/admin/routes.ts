@@ -67,6 +67,10 @@ adminRouter.get(
       `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_name, s.bank_account_number,
               s.bank_ifsc, s.payment_cycle,
               s.aadhaar_number, s.aadhaar_front_url, s.aadhaar_back_url, s.pan_front_url,
+              -- Filled by the seller's GST verification, which writes the address
+              -- the GST portal holds into its own column. The onboarding modal
+              -- falls back to it when the seller never typed a company address.
+              s.gst_address, s.gst_verified,
               s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode, s.credit_limit,
               u.email, u.phone, u.status, u.kyc_status, u.first_name, u.last_name,
               s.merchant_level, s.company_address,

@@ -1,36 +1,19 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import fs from 'fs';
-import path from 'path';
 import { ah, requireAuth, AuthedRequest } from '../middleware';
+import { putFile, storedPathFor } from '../storage';
+import { ALLOWED_UPLOAD_TYPES, ALLOWED_UPLOAD_LABEL, limitFor, folderFor } from '../config/uploads';
+import { ApiError } from '../middleware';
 
 export const uploadRouter = Router();
 uploadRouter.use(requireAuth);
 
-/**
- * Everything these uploads are for: KYC cards, label badges, dispute photos.
- *
- * The extension used to come straight off the caller's `name`, and /uploads is
- * served as static files from the API origin — so uploading "x.html" or "x.svg"
- * put attacker-controlled markup on the API's own origin. The stored extension
- * is decided here now, from the declared MIME type, and anything not on this
- * list is refused.
- */
-const ALLOWED_TYPES: Record<string, string> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/webp': '.webp',
-  'application/pdf': '.pdf',
-};
-
-/** Matches the 5MB the upload boxes advertise, allowing for base64 overhead. */
-const MAX_DECODED_BYTES = 5 * 1024 * 1024;
-
 uploadRouter.post(
   '/',
   ah(async (req: AuthedRequest, res) => {
-    const { name, data } = req.body; // data is base64 string
+    // `purpose` decides the size ceiling — a label badge gets far less room than
+    // a photographed ID card. Absent or unknown falls back to the document limit.
+    const { name, data, purpose } = req.body; // data is base64 string
     if (!name || !data || typeof data !== 'string') {
       return res.status(400).json({ error: 'name and data (base64) are required' });
     }
@@ -43,28 +26,49 @@ uploadRouter.post(
 
     const base64Data = match[2];
     const mime = match[1].toLowerCase();
-    const extension = ALLOWED_TYPES[mime];
+    // The stored extension comes from the declared type, never from the caller's
+    // filename — that is what stopped "x.html" landing in a folder the browser
+    // would then render as markup.
+    const extension = ALLOWED_UPLOAD_TYPES[mime];
     if (!extension) {
       return res.status(415).json({
-        error: `Unsupported file type "${mime}". Allowed: PNG, JPG, WEBP, PDF.`,
+        error: `"${mime}" files are not allowed. Please upload ${ALLOWED_UPLOAD_LABEL}.`,
       });
     }
 
     const buffer = Buffer.from(base64Data, 'base64');
-    if (buffer.length > MAX_DECODED_BYTES) {
-      return res.status(413).json({ error: 'File is over 5MB — please upload a smaller one' });
+    const limit = limitFor(purpose);
+    if (buffer.length > limit.bytes) {
+      const shown =
+        buffer.length >= 1024 * 1024
+          ? `${(buffer.length / (1024 * 1024)).toFixed(1)}MB`
+          : `${Math.round(buffer.length / 1024)}KB`;
+      return res.status(413).json({
+        error: `File is ${shown} — the limit is ${limit.label}. Please upload a smaller image.`,
+      });
     }
 
-    // Create uploads directory if it doesn't exist
-    const uploadsDir = path.join(process.cwd(), 'uploads');
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
+    /**
+     * Filed under the seller who uploaded it:
+     *
+     *   sellers/<sellerId>/badges/<uuid>.png
+     *   sellers/<sellerId>/documents/<uuid>.jpg
+     *
+     * A flat bucket is unworkable at a few thousand sellers — you cannot see
+     * what one seller has, and honouring a deletion request means hunting UUIDs
+     * across the whole bucket instead of dropping one prefix.
+     *
+     * The seller id in the path is FILING ONLY. It is not authority: it comes
+     * from the uploader's token, and the file route still resolves the owner
+     * from the database rather than reading it out of the key. A path that
+     * decided access would be a path anyone could guess.
+     */
+    const sellerId = req.user!.sellerId;
+    if (!sellerId) throw new ApiError(403, 'Only a seller account can upload files');
 
-    const uniqueName = `${uuidv4()}${extension}`;
-    const filePath = path.join(uploadsDir, uniqueName);
-    fs.writeFileSync(filePath, buffer);
+    const key = `sellers/${sellerId}/${folderFor(purpose)}/${uuidv4()}${extension}`;
+    await putFile(key, buffer, mime);
 
-    res.status(201).json({ url: `/uploads/${uniqueName}` });
+    res.status(201).json({ url: storedPathFor(key) });
   })
 );

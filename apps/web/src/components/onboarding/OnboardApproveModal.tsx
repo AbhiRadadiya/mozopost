@@ -29,6 +29,7 @@ import {
   slabsFor,
 } from "./CourierRateSetup";
 import { SellerWarehouses } from "./SellerWarehouses";
+import { openAuthedFile, useAuthedFile } from "@/lib/authedFile";
 import {
   IDENTIFIER_RULES,
   IdentifierKind,
@@ -116,7 +117,17 @@ const PROFILE_FIELDS = [
   { key: "businessName", label: "Company Name", placeholder: "e.g. Trendy Threads" },
   { key: "phone", label: "Phone Number", placeholder: "e.g. 9825011223", kind: "phone" },
   { key: "email", label: "Email (login)", placeholder: "e.g. founder@trendy.in" },
-  { key: "gstin", label: "GSTIN Number", placeholder: "e.g. 24ABCDE1234F1Z5", kind: "gstin" },
+  /**
+   * Optional. Plenty of small sellers are below the GST registration threshold
+   * and simply do not have one — requiring it would make them unonboardable.
+   */
+  {
+    key: "gstin",
+    label: "GSTIN Number",
+    placeholder: "e.g. 24ABCDE1234F1Z5",
+    kind: "gstin",
+    optional: true,
+  },
   /**
    * `docs` are the card images the seller uploaded for this field, each shown
    * behind its own eye icon. Named explicitly rather than by position — PAN has
@@ -147,11 +158,17 @@ const PROFILE_FIELDS = [
     kind: "bankAccount",
   },
   { key: "bankIfsc", label: "Bank IFSC", placeholder: "e.g. HDFC0001234", kind: "ifsc" },
+  /**
+   * Optional, and usually already answered: verifying a GSTIN pulls the address
+   * the GST portal holds, which prefills this. A seller without GST types it
+   * themselves, and either way it should not block activation.
+   */
   {
     key: "companyAddress",
     label: "Company Address",
     placeholder: "Street, city, state, pincode",
     full: true,
+    optional: true,
   },
 ] as const;
 
@@ -176,17 +193,6 @@ const EMPTY_PROFILE: ProfileState = {
 };
 
 /**
- * Uploads are stored as a host-relative path ("/uploads/…") and served by the
- * API, not by this app — so the API base has its /api/v1 suffix stripped. An
- * absolute URL is left alone in case a future upload lands on object storage.
- */
-function docHref(url: string): string {
-  if (/^https?:\/\//i.test(url)) return url;
-  const base = (api.defaults.baseURL || "").replace(/\/api\/v1\/?$/, "");
-  return `${base}${url}`;
-}
-
-/**
  * The seller fields this modal reads. Both `GET /admin/merchants` (Sellers list)
  * and the KYC list return all of them, so either page can pass a row straight in.
  */
@@ -206,6 +212,9 @@ export interface OnboardSeller {
   bank_account_number?: string | null;
   bank_ifsc?: string | null;
   company_address?: string | null;
+  /** Pulled from the GST portal when the seller verified their GSTIN. */
+  gst_address?: string | null;
+  gst_verified?: boolean | null;
   payment_cycle?: string | null;
   billing_mode?: string | null;
   is_prime?: boolean | null;
@@ -286,7 +295,11 @@ export function OnboardApproveModal({
       bankAccountName: seller.bank_account_name || "",
       bankAccountNumber: seller.bank_account_number || "",
       bankIfsc: seller.bank_ifsc || "",
-      companyAddress: seller.company_address || "",
+      // The GST portal's address stands in when the seller never typed one of
+      // their own — verifying a GSTIN fetches it into `gst_address`, and the exec
+      // would otherwise stare at a blank box for an address the platform already
+      // has. Saving keeps whatever is showing, so accepting it is just Save.
+      companyAddress: seller.company_address || seller.gst_address || "",
     };
     setProfile(loaded);
     setInitialProfile(loaded);
@@ -314,7 +327,11 @@ export function OnboardApproveModal({
    * on them: someone opening it to change a courier rate should not be blocked by
    * a field that was already empty, and the inputs are right there to fix.
    */
-  const missingDetails = PROFILE_FIELDS.filter((f) => !profile[f.key].trim()).map((f) => f.label);
+  // Optional fields are shown and saved, they just do not hold up activation.
+  const isOptional = (f: (typeof PROFILE_FIELDS)[number]) => "optional" in f && f.optional;
+  const missingDetails = PROFILE_FIELDS.filter(
+    (f) => !isOptional(f) && !profile[f.key].trim(),
+  ).map((f) => f.label);
   const detailsComplete = missingDetails.length === 0;
 
   /**
@@ -625,7 +642,7 @@ export function OnboardApproveModal({
         <div className="text-[11.5px] text-[#8a9270] mb-[10px]">
           Prefilled from the seller&apos;s account. Correct anything wrong or missing here — it saves
           with the rest of this form.
-          {!isEdit && " All four are required to activate."}
+          {!isEdit && " Fields marked * are required to activate; GSTIN and address are not."}
         </div>
         <div className="grid grid-cols-2 gap-[10px]">
           {PROFILE_FIELDS.map((f) => {
@@ -633,7 +650,7 @@ export function OnboardApproveModal({
             const kind = kindOf(f);
             const blank = !value.trim();
             /** Only nag about a blank field where it actually blocks the action. */
-            const flagged = blank && !isEdit;
+            const flagged = blank && !isEdit && !isOptional(f);
             const formatError = fieldErrors[f.key];
             /** Red and blocking, or amber and advisory — see blockingErrors. */
             const blocks = blockingErrors.includes(f.key);
@@ -658,7 +675,10 @@ export function OnboardApproveModal({
               <div key={f.key} className={"full" in f && f.full ? "col-span-2" : undefined}>
                 <div className="text-[11.5px] text-[#8a9270] mb-[5px]">
                   {f.label}
-                  {!isEdit && <span className="text-[#b4623f] ml-[3px]">*</span>}
+                  {!isEdit && !isOptional(f) && <span className="text-[#b4623f] ml-[3px]">*</span>}
+                  {isOptional(f) && (
+                    <span className="text-[#a59a7e] ml-[4px]">(optional)</span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-[6px]">
@@ -728,6 +748,15 @@ export function OnboardApproveModal({
                     This is the seller&apos;s login — they will sign in with the new address.
                   </div>
                 )}
+                {f.key === "companyAddress" &&
+                  !seller?.company_address &&
+                  !!seller?.gst_address &&
+                  value.trim() === (seller?.gst_address || "").trim() && (
+                    <div className="text-[10.5px] text-[#8a9270] mt-[4px]">
+                      From the GST portal{seller?.gst_verified ? " (verified)" : ""} — save to keep
+                      it, or type a different address.
+                    </div>
+                  )}
                 {f.key === "gstin" && value.trim() !== (seller?.gstin || "") && (
                   <div className="text-[10.5px] text-[#a9842e] mt-[4px]">
                     Changing the GSTIN clears its verification — the seller re-verifies from My
@@ -897,8 +926,9 @@ export function OnboardApproveModal({
     </Modal>
 
     {/*
-      KYC card viewer. Files are served from the API host under /uploads, not
-      from the web app, so the API base has its /api/v1 suffix stripped.
+      KYC card viewer. The image is fetched with the admin's token and shown from
+      an object URL — there is no public link to this document, and opening it is
+      recorded against the admin in document_access_log.
     */}
     <Modal
       isOpen={!!viewingDoc}
@@ -908,14 +938,13 @@ export function OnboardApproveModal({
       width="620px"
       footer={
         <>
-          <a
-            href={viewingDoc ? docHref(viewingDoc.url) : "#"}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="border border-[#E2D4B8] bg-white text-[#6B7556] rounded-[8px] px-[16px] py-[9px] text-[12.5px] font-semibold hover:border-[#D8CBAE] transition-colors"
+          <button
+            type="button"
+            onClick={() => viewingDoc && openAuthedFile(viewingDoc.url)}
+            className="border border-[#E2D4B8] bg-white text-[#6B7556] rounded-[8px] px-[16px] py-[9px] text-[12.5px] font-semibold cursor-pointer hover:border-[#D8CBAE] transition-colors"
           >
             Open in new tab
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => setViewingDoc(null)}
@@ -926,15 +955,34 @@ export function OnboardApproveModal({
         </>
       }
     >
-      {viewingDoc && (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={docHref(viewingDoc.url)}
-          alt={viewingDoc.title}
-          className="w-full max-h-[62vh] object-contain rounded-[8px] border border-[#E2D4B8] bg-[#FAF4E6]"
-        />
-      )}
+      {viewingDoc && <DocumentPreview title={viewingDoc.title} storedPath={viewingDoc.url} />}
     </Modal>
     </>
+  );
+}
+
+/**
+ * Renders a stored document. Kept separate so the hook that fetches it runs per
+ * open rather than for every field in the form.
+ */
+function DocumentPreview({ title, storedPath }: { title: string; storedPath: string }) {
+  const url = useAuthedFile(storedPath);
+
+  if (!url) {
+    return (
+      <div className="flex items-center justify-center gap-2 h-[220px] rounded-[8px] border border-[#E2D4B8] bg-[#FAF4E6] text-[12.5px] text-[#8A9270]">
+        <div className="w-4 h-4 rounded-full border-2 border-[#546B41]/25 border-t-[#546B41] animate-spin" />
+        Loading document…
+      </div>
+    );
+  }
+
+  /* eslint-disable-next-line @next/next/no-img-element */
+  return (
+    <img
+      src={url}
+      alt={title}
+      className="w-full max-h-[62vh] object-contain rounded-[8px] border border-[#E2D4B8] bg-[#FAF4E6]"
+    />
   );
 }

@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useRef } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import { useAuthedFile } from "@/lib/authedFile";
+import { UPLOAD_ACCEPT, UPLOAD_LIMITS, readUploadAsDataUrl } from "@/lib/uploads";
 
 const SIZES = ["A4", "4X6"];
 const TEMPLATES = [
@@ -81,7 +83,19 @@ export default function LabelsPage() {
   const [success, setSuccess] = useState("");
   const [couriers, setCouriers] = useState<any[]>([]);
   const [courierTemplates, setCourierTemplates] = useState<Record<string, number>>({});
-  const [uploadingImage, setUploadingImage] = useState(false);
+  /** Which of the four slots is mid-upload, or null. */
+  const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+  /**
+   * Stored path → a local object URL for a badge picked in this session.
+   *
+   * A freshly uploaded badge is in storage but not yet in the database, and the
+   * file route refuses anything no row references — correctly, since an
+   * unreferenced upload belongs to nobody. So fetching it back would 404 and the
+   * slot would sit empty until the seller saved and reloaded, with nothing to
+   * say whether the upload had worked. The picked file is shown directly instead
+   * until the save makes the stored one readable.
+   */
+  const [badgePreviews, setBadgePreviews] = useState<Record<string, string>>({});
   const [uploadImageError, setUploadImageError] = useState("");
 
   const [activeTab, setActiveTab] = useState("Templates");
@@ -152,32 +166,59 @@ export default function LabelsPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  /**
+   * Uploads into one of the four badge slots.
+   *
+   * Badges are capped far below documents — they print a few millimetres wide,
+   * so a large file only slows the label render. `readUploadAsDataUrl` rejects
+   * with the reason when the file is the wrong type or over the limit.
+   */
+  async function handleBadgeUpload(e: React.ChangeEvent<HTMLInputElement>, slot: number) {
     const file = e.target.files?.[0];
+    // Reset the input so picking the same file again still fires a change event.
+    e.target.value = "";
     if (!file) return;
-    setUploadingImage(true);
+
+    setUploadingSlot(slot);
     setUploadImageError("");
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const base64 = reader.result as string;
-        try {
-          const { data } = await api.post("/upload", {
-            name: file.name,
-            data: base64,
-          });
-          setSettings((p: any) => ({ ...p, label_image_url: data.url }));
-        } catch (err) {
-          setUploadImageError(apiErrorMessage(err));
-        } finally {
-          setUploadingImage(false);
-        }
-      };
-      reader.readAsDataURL(file);
+      const base64 = await readUploadAsDataUrl(file, "badge");
+      const { data } = await api.post("/upload", {
+        name: file.name,
+        data: base64,
+        purpose: "badge",
+      });
+      setBadgePreviews((p) => ({ ...p, [data.url]: URL.createObjectURL(file) }));
+      setSettings((p: any) => {
+        const next = [...(p?.badge_urls ?? [])];
+        next[slot] = data.url;
+        // A gap would shift every later badge down a slot on reload, so the list
+        // is kept dense.
+        return { ...p, badge_urls: next.filter(Boolean) };
+      });
     } catch (err) {
-      setUploadImageError("An error occurred during file selection");
-      setUploadingImage(false);
+      setUploadImageError(err instanceof Error ? err.message : apiErrorMessage(err));
+    } finally {
+      setUploadingSlot(null);
     }
+  }
+
+  function removeBadge(slot: number) {
+    setSettings((p: any) => {
+      const dropped: string | undefined = (p?.badge_urls ?? [])[slot];
+      if (dropped) {
+        // Object URLs live until revoked; dropping the reference is not enough.
+        setBadgePreviews((prev) => {
+          const { [dropped]: gone, ...rest } = prev;
+          if (gone) URL.revokeObjectURL(gone);
+          return rest;
+        });
+      }
+      return {
+        ...p,
+        badge_urls: (p?.badge_urls ?? []).filter((_: string, i: number) => i !== slot),
+      };
+    });
   }
 
   function handlePrint() {
@@ -203,7 +244,7 @@ export default function LabelsPage() {
         brandName: settings.brand_name,
         returnAddress: settings.return_address,
         showMobile: settings.show_mobile,
-        labelImageUrl: settings.label_image_url,
+        badgeUrls: settings.badge_urls ?? [],
       });
       setSuccess("Label settings saved successfully!");
       setTimeout(() => setSuccess(""), 3000);
@@ -236,7 +277,13 @@ export default function LabelsPage() {
     TEMPLATES.find((t) => t.id === settings?.template_id)?.name ||
     "MozoPost Standard";
 
-  const renderFakeLabel = (templateId: number) => {
+  /**
+   * The template artwork on its own. Badges are added by `renderFakeLabel`
+   * below rather than inside each of the seven layouts — the print side pins
+   * them to the bottom of the page after the template has drawn, and a preview
+   * that placed them differently per template would stop predicting the label.
+   */
+  const renderTemplateBody = (templateId: number) => {
     const name = SAMPLE.customerName;
     const addr = SAMPLE.address;
     const phone = SAMPLE.phone;
@@ -248,17 +295,6 @@ export default function LabelsPage() {
         {text && <div className="text-[9px] text-center mt-[2px]">{text}</div>}
       </div>
     );
-
-    const apiBase = api.defaults.baseURL?.replace("/api/v1", "") || "";
-    const bottomImg = settings?.label_image_url ? (
-      <div className="mb-4 flex justify-center pt-2 border-t border-black/10">
-        <img
-          src={`${apiBase}${settings.label_image_url}`}
-          className="max-h-12 object-contain"
-          alt="Label Bottom"
-        />
-      </div>
-    ) : null;
 
     if (templateId === 1) {
       // MozoPost Standard
@@ -720,6 +756,38 @@ export default function LabelsPage() {
     return null;
   };
 
+  /**
+   * A template preview with the seller's badges on it.
+   *
+   * Mirrors the printed label: the strip is pinned to the bottom of the page,
+   * centred, sized to match — 26pt on a 288pt-wide page becomes 34px on this
+   * 380px-wide preview, the same 1.32x the whole preview is scaled by. Upload
+   * one badge and one prints; upload four and four print.
+   */
+  const renderFakeLabel = (templateId: number) => {
+    const body = renderTemplateBody(templateId);
+    if (!body) return null;
+
+    const badges: string[] = settings?.badge_urls ?? [];
+    if (!badges.length) return body;
+
+    return (
+      <div className="relative w-[380px] h-[560px]">
+        {body}
+        <div className="absolute left-0 right-0 bottom-[18px] flex justify-center gap-[10px] pointer-events-none">
+          {badges.map((b, i) => (
+            <BadgeImage
+              key={b}
+              value={badgePreviews[b] ?? b}
+              className="w-[34px] h-[34px] object-contain"
+              alt={`Badge ${i + 1}`}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="mx-auto animate-fade-up pb-[100px]">
       <div className="flex items-center justify-between">
@@ -1179,46 +1247,95 @@ export default function LabelsPage() {
 
         <div className="mt-[24px] pt-[24px] border-t border-[#E2D4B8]">
           <div className="text-[16px] font-semibold text-[#2F3A22]">
-            Label Badges & Logo
+            Label Badges
           </div>
           <div className="text-[13px] text-[#8A9270] mt-[6px] leading-[1.5]">
-            Add up to 4 certification badges or a custom logo to display on your
-            shipping label (JPG, PNG, &lt;200KB).
+            Add up to 4 certification or badges to display on your shipping label
           </div>
+          <ul className="text-[12.5px] text-[#8A9270] mt-[8px] leading-[1.7] list-disc pl-[18px]">
+            <li>
+              These badges appear as small icons on the label (examples: Eco-friendly, Organic,
+              Cruelty-free, etc.)
+            </li>
+            <li>
+              Upload images less than {UPLOAD_LIMITS.badge.label} in size (JPG, JPEG, PNG only)
+            </li>
+          </ul>
+
+          {uploadImageError && (
+            <div className="mt-[12px] rounded-[8px] bg-[#F1E2D8] border border-[#DDBBA8] px-[12px] py-[9px] text-[12.5px] font-medium text-[#B4623F]">
+              ⚠ {uploadImageError}
+            </div>
+          )}
+
           <div className="flex gap-[12px] mt-[14px]">
-            <label className="w-[80px] h-[80px] rounded-[10px] border border-dashed border-[#D8CBAE] bg-[#FFF8EC] flex flex-col items-center justify-center text-[#C2BC9E] cursor-pointer hover:border-[#546B41] hover:text-[#546B41] transition-colors relative overflow-hidden group">
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleImageUpload}
-                className="hidden"
-              />
-              {settings?.label_image_url ? (
-                <img
-                  src={`${api.defaults.baseURL?.replace("/api/v1", "") || ""}${settings.label_image_url}`}
-                  className="w-full h-full object-cover"
-                  alt="Badge"
-                />
-              ) : (
-                <span className="text-[24px] leading-none mb-1">+</span>
-              )}
-              {uploadingImage && (
-                <div className="absolute inset-0 bg-[#FFF8EC]/80 flex items-center justify-center text-[10px] font-bold text-[#546B41]">
-                  Up...
+            {[0, 1, 2, 3].map((slot) => {
+              const badges: string[] = settings?.badge_urls ?? [];
+              const value = badges[slot];
+              const busy = uploadingSlot === slot;
+              // Only the next empty slot accepts a file, so badges fill left to
+              // right and cannot leave a hole in the middle.
+              const openable = !!value || slot === badges.length;
+
+              return (
+                <div key={slot} className="relative">
+                  <label
+                    className={`w-[80px] h-[80px] rounded-[10px] border border-dashed flex flex-col items-center justify-center transition-colors relative overflow-hidden ${
+                      openable
+                        ? "border-[#D8CBAE] bg-[#FFF8EC] text-[#C2BC9E] cursor-pointer hover:border-[#546B41] hover:text-[#546B41]"
+                        : "border-[#EADFC8] bg-[#F6F2E8] text-[#D8CBAE] cursor-not-allowed"
+                    }`}
+                    title={
+                      openable
+                        ? `Badge ${slot + 1} — JPG, JPEG or PNG under ${UPLOAD_LIMITS.badge.label}`
+                        : "Fill the previous slot first"
+                    }
+                  >
+                    <input
+                      type="file"
+                      accept={UPLOAD_ACCEPT}
+                      disabled={!openable || busy}
+                      onChange={(e) => handleBadgeUpload(e, slot)}
+                      className="hidden"
+                    />
+                    {value ? (
+                      <BadgeImage
+                        value={badgePreviews[value] ?? value}
+                        className="w-full h-full object-cover"
+                        alt={`Badge ${slot + 1}`}
+                      />
+                    ) : (
+                      <span className="text-[24px] leading-none">+</span>
+                    )}
+                    {busy && (
+                      <div className="absolute inset-0 bg-[#FFF8EC]/85 flex items-center justify-center text-[10px] font-bold text-[#546B41]">
+                        Up…
+                      </div>
+                    )}
+                  </label>
+                  {value && !busy && (
+                    <span
+                      onClick={() => removeBadge(slot)}
+                      title="Remove this badge"
+                      className="absolute -top-[7px] -right-[7px] w-[20px] h-[20px] rounded-full bg-[#B4623F] text-white text-[12px] flex items-center justify-center cursor-pointer hover:bg-[#9A5132] transition-colors"
+                    >
+                      ✕
+                    </span>
+                  )}
                 </div>
-              )}
-            </label>
-            {[1, 2, 3].map((slot) => (
-              <div
-                key={slot}
-                className="w-[80px] h-[80px] rounded-[10px] border border-dashed border-[#D8CBAE] bg-[#FFF8EC] flex items-center justify-center text-[#C2BC9E] text-[24px] cursor-pointer hover:border-[#546B41] hover:text-[#546B41] transition-colors"
-              >
-                +
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
     </div>
   );
+}
+
+/** Label badges are stored files now, so they need the caller's token to load. */
+function BadgeImage({ value, className, alt }: { value: string; className: string; alt: string }) {
+  const url = useAuthedFile(value);
+  if (!url) return null;
+  /* eslint-disable-next-line @next/next/no-img-element */
+  return <img src={url} className={className} alt={alt} />;
 }

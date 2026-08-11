@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import { openAuthedFile } from "@/lib/authedFile";
 import { Modal } from "@/components/ui/Modal";
 
 const STATUS_STYLE: Record<string, string> = {
@@ -325,7 +326,8 @@ export default function AdminTicketsPage() {
               <div className="mb-8">
                 <div className="text-xs font-bold text-[#8A9270] uppercase tracking-widest mb-2">Attachments</div>
                 <a
-                  href={`${api.defaults.baseURL?.replace("/api/v1", "") || ""}${activeTicket.attachment_url}`}
+                  onClick={(e) => { e.preventDefault(); openAuthedFile(activeTicket.attachment_url!); }}
+                          href="#"
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[#E2D4B8] text-[#546B41] hover:bg-[#FAF4E6] transition-colors text-sm font-bold shadow-sm"

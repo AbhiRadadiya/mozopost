@@ -27,3 +27,8 @@ Thumbs.db
 
 # TypeScript build info
 *.tsbuildinfo
+
+# Uploaded files — KYC documents, label badges, dispute proofs.
+# These are seller data, not source. Two label images were committed before this
+# rule existed; production stores them in DigitalOcean Spaces.
+uploads/

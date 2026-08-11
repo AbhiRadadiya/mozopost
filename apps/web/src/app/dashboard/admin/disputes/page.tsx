@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import { openAuthedFile } from "@/lib/authedFile";
 import { Modal } from "@/components/ui/Modal";
 
 interface Dispute {
@@ -329,9 +330,8 @@ export default function AdminDisputesPage() {
                         )}
                         {d.proof_video_url && (
                           <a
-                            href={d.proof_video_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            href="#"
+                            onClick={(e) => { e.preventDefault(); openAuthedFile(d.proof_video_url!); }}
                             className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#FAF4E6] text-[#546B41] hover:bg-[#E2D4B8] transition-colors"
                           >
                             🎥 Video

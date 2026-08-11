@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, apiErrorMessage } from "@/lib/api";
+import { UPLOAD_ACCEPT, readUploadAsDataUrl } from "@/lib/uploads";
 import { format, differenceInDays } from "date-fns";
 
 interface DisputeSummary {
@@ -127,11 +128,9 @@ export default function WeightDiscrepancyPage() {
     try {
       const imageUrls: string[] = [];
       for (const img of images) {
-        const reader = new FileReader();
-        const base64 = await new Promise<string>((resolve) => {
-          reader.onload = () => resolve(reader.result as string);
-          reader.readAsDataURL(img);
-        });
+        // Rejects with the reason when the file is the wrong type or over 2MB,
+        // so one bad photo stops the escalation instead of half-uploading it.
+        const base64 = await readUploadAsDataUrl(img);
         const { data } = await api.post("/upload", { name: img.name, data: base64 });
         imageUrls.push(data.url);
       }
@@ -412,7 +411,7 @@ export default function WeightDiscrepancyPage() {
                     <label className="h-[100px] border border-dashed border-[#D8CBAE] hover:border-[#546B41] hover:text-[#546B41] rounded-2xl flex flex-col items-center justify-center gap-1.5 text-[#8A9270] text-[11px] cursor-pointer transition-colors bg-white">
                       <span className="text-lg">↥</span>
                       <span className="font-medium">Upload Image</span>
-                      <input type="file" className="hidden" accept="image/*" onChange={e => {
+                      <input type="file" className="hidden" accept={UPLOAD_ACCEPT} onChange={e => {
                         if (e.target.files?.[0]) setImages([...images, e.target.files[0]]);
                       }} />
                     </label>
@@ -425,7 +424,7 @@ export default function WeightDiscrepancyPage() {
                 <label className="w-[150px] h-[100px] border border-dashed border-[#D8CBAE] hover:border-[#546B41] hover:text-[#546B41] rounded-2xl flex flex-col items-center justify-center gap-1.5 text-[#8A9270] text-[11px] cursor-pointer transition-colors bg-white">
                   <span className="text-lg">↥</span>
                   <span className="font-medium">Upload Image</span>
-                  <input type="file" className="hidden" accept="image/*" onChange={e => {
+                  <input type="file" className="hidden" accept={UPLOAD_ACCEPT} onChange={e => {
                     if (e.target.files?.[0]) setImages([...images, e.target.files[0]]);
                   }} />
                 </label>
