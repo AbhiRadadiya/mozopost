@@ -26,15 +26,16 @@ import { adminCodRouter, codRouter } from './cod/routes';
 import { creditRouter, adminCreditRouter } from './credit/routes';
 import { settingsRouter } from './settings/routes';
 import { uploadRouter } from './upload/routes';
+import { filesRouter } from './files/routes';
 import { warehousesRouter } from './warehouses/routes';
 import { shopifyAppRouter } from './shopify-app/routes';
 import { paymentsRouter } from './payments/routes';
 import { adminRatesRouter, sellerRatesRouter, superAdminRatesRouter } from './rates/routes';
 import { sellerRateSetupRouter } from './rates/seller-rate-setup';
 import { returnsRouter } from './returns/routes';
+import { paymentCyclesSuperAdminRouter } from './admin/payment-cycles';
 import { startStuckBookingSweeper } from './orders/stuck-booking-recovery';
 import { pool } from './db/pool';
-import path from 'path';
 
 const app = express();
 
@@ -90,11 +91,15 @@ app.use('/api/v1/cod',                     codRouter);
 app.use('/api/v1/settings',                settingsRouter);
 app.use('/api/v1/warehouses',              warehousesRouter);
 app.use('/api/v1/upload',                  uploadRouter);
+app.use('/api/v1/files',                   filesRouter);
 app.use('/api/v1/shopify-app',             shopifyAppRouter);
 app.use('/api/v1/payments',                paymentsRouter);
 app.use('/api/v1/rates',                   sellerRatesRouter);
 app.use('/api/v1/returns',                 returnsRouter);
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+// NO express.static here on purpose. Serving this folder statically put every
+// seller's KYC document at a public URL — no login, no expiry, and readable
+// forever once a link leaked. Files go through /api/v1/files/:key instead, which
+// checks who owns each one. See src/files/routes.ts.
 
 // ── Shared ────────────────────────────────────────────────────
 app.use('/api/v1/couriers',                couriersRouter);
@@ -126,6 +131,7 @@ app.use('/api/v1/super-admin',             superAdminRouter);
 app.use('/api/v1/super-admin/roles',       rolesRouter);
 app.use('/api/v1/super-admin/risk',        riskRouter);
 app.use('/api/v1/super-admin/rates',       superAdminRatesRouter);
+app.use('/api/v1/super-admin/payment-cycles', paymentCyclesSuperAdminRouter);
 
 app.use((req, res) => res.status(404).json({ error: `Not found: ${req.method} ${req.path}` }));
 app.use(errorHandler);

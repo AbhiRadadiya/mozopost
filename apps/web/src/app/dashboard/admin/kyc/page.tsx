@@ -20,6 +20,7 @@ export default function KycPage() {
   const [staff, setStaff] = useState<StaffOption[]>([]);
   /** Super Admin → Global Settings → default_payment_cycle. */
   const [platformCycle, setPlatformCycle] = useState<string>("D2");
+  const [selectableCycles, setSelectableCycles] = useState<any[]>([]);
 
   // Reject modal state
   const [rejectReason, setRejectReason] = useState("");
@@ -36,6 +37,9 @@ export default function KycPage() {
       setMerchants(mData.merchants || []);
       if (defaultsRes.data?.defaultPaymentCycle) {
         setPlatformCycle(defaultsRes.data.defaultPaymentCycle);
+      }
+      if (defaultsRes.data?.selectablePaymentCycles) {
+        setSelectableCycles(defaultsRes.data.selectablePaymentCycles || []);
       }
       setStaff(
         (staffRes.data.staff || []).map((s: any) => ({
@@ -239,6 +243,7 @@ export default function KycPage() {
         seller={selectedSeller}
         staff={staff}
         platformCycle={platformCycle}
+        selectableCycles={selectableCycles}
         onClose={() => setModal(null)}
         onSaved={load}
         onReject={() => setModal("reject")}

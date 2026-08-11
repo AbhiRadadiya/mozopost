@@ -8,6 +8,8 @@ import { Modal } from "@/components/ui/Modal";
 import { SellerRateCard } from "@/components/rates/SellerRateCard";
 import { CourierRateGroup } from "@/components/rates/types";
 import { IDENTIFIER_RULES, identifierError, maskIdentifier } from "@/lib/identifiers";
+import { useAuthedFile } from "@/lib/authedFile";
+import { UPLOAD_ACCEPT, readUploadAsDataUrl } from "@/lib/uploads";
 
 const PT = [
   { label: "Personal Details", icon: "⛢" },
@@ -30,27 +32,16 @@ const KNOWN_TABS = [
 ];
 
 /**
- * Uploaded documents are stored as a host-relative path ("/uploads/…") and
- * served by the API, not by this app — so the API base loses its /api/v1 suffix.
- * Blank in, blank out, so an unset document shows the empty upload box.
+ * A KYC card is either a local preview of a file the seller just picked, or a
+ * stored path that has to be fetched with their token — `useAuthedFile` handles
+ * both, so these hold the stored value and the hook resolves it.
  */
-function fileUrl(path: string | null | undefined): string {
-  if (!path) return "";
-  if (/^(https?:|blob:|data:)/i.test(path)) return path;
-  const base = (api.defaults.baseURL || "").replace(/\/api\/v1\/?$/, "");
-  return `${base}${path}`;
+function KycPreview({ value, alt }: { value: string; alt: string }) {
+  const url = useAuthedFile(value);
+  if (!url) return null;
+  /* eslint-disable-next-line @next/next/no-img-element */
+  return <img src={url} alt={alt} className="w-full h-[90px] object-cover rounded-[6px]" />;
 }
-
-/** Max size the KYC upload boxes advertise. Base64 inflates ~33% on the wire. */
-const MAX_DOC_BYTES = 5 * 1024 * 1024;
-
-const readAsDataUrl = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
-    reader.readAsDataURL(file);
-  });
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -67,6 +58,13 @@ export default function ProfilePage() {
   const [phone, setPhone] = useState("");
   const [gstin, setGstin] = useState("");
   const [pan, setPan] = useState("");
+
+  /**
+   * True once Master Admin has verified this seller. The identity fields the
+   * verification was about become read-only — the API refuses the change either
+   * way, so showing them as editable would only lead to a 403 on save.
+   */
+  const [kycLocked, setKycLocked] = useState(false);
 
   const [gstVerified, setGstVerified] = useState(false);
   const [verifyingGst, setVerifyingGst] = useState(false);
@@ -164,9 +162,10 @@ export default function ProfilePage() {
         // KYC Documents. These read back now — the number and the uploaded cards
         // used to vanish on reload because nothing here ever loaded them.
         setAadhaarNumber(maskIdentifier("aadhaar", data.profile.aadhaar_number || ""));
-        setAadhaarFrontPreview(fileUrl(data.profile.aadhaar_front_url));
-        setAadhaarBackPreview(fileUrl(data.profile.aadhaar_back_url));
-        setPanFrontPreview(fileUrl(data.profile.pan_front_url));
+        setAadhaarFrontPreview(data.profile.aadhaar_front_url || "");
+        setAadhaarBackPreview(data.profile.aadhaar_back_url || "");
+        setPanFrontPreview(data.profile.pan_front_url || "");
+        setKycLocked(!!data.profile.kyc_locked);
         setGstVerified(data.profile.gst_verified || false);
         setGstDetails({
           gst_trade_name: data.profile.gst_trade_name || "",
@@ -216,13 +215,10 @@ export default function ProfilePage() {
       // save down with it the moment a seller picked a file.
       const uploadFile = async (file: File | null) => {
         if (!file) return undefined;
-        if (file.size > MAX_DOC_BYTES) {
-          throw new Error(`${file.name} is over 5MB — please upload a smaller image`);
-        }
-        const { data } = await api.post("/upload", {
-          name: file.name,
-          data: await readAsDataUrl(file),
-        });
+        // Throws with the reason if the file is the wrong type or too big, which
+        // the surrounding catch turns into the form's error banner.
+        const data64 = await readUploadAsDataUrl(file);
+        const { data } = await api.post("/upload", { name: file.name, data: data64 });
         return data?.url as string | undefined;
       };
       const [aadhaarFrontUrl, aadhaarBackUrl, panFrontUrl] = await Promise.all([
@@ -245,9 +241,9 @@ export default function ProfilePage() {
       });
       // Swap the local blob previews for the stored URLs so a later save does
       // not think these are fresh files and re-upload them.
-      if (aadhaarFrontUrl) { setAadhaarFront(null); setAadhaarFrontPreview(fileUrl(aadhaarFrontUrl)); }
-      if (aadhaarBackUrl)  { setAadhaarBack(null);  setAadhaarBackPreview(fileUrl(aadhaarBackUrl)); }
-      if (panFrontUrl)     { setPanFront(null);     setPanFrontPreview(fileUrl(panFrontUrl)); }
+      if (aadhaarFrontUrl) { setAadhaarFront(null); setAadhaarFrontPreview(aadhaarFrontUrl); }
+      if (aadhaarBackUrl)  { setAadhaarBack(null);  setAadhaarBackPreview(aadhaarBackUrl); }
+      if (panFrontUrl)     { setPanFront(null);     setPanFrontPreview(panFrontUrl); }
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
@@ -466,8 +462,12 @@ export default function ProfilePage() {
           )}
           <button
             onClick={isBankTab ? handleSaveBilling : isTplTab ? handleSaveCouriers : handleSaveProfile}
-            disabled={loading || activeErrors.length > 0}
-            title={activeErrors[0] || "Save your changes"}
+            disabled={loading || activeErrors.length > 0 || (kycLocked && (isBankTab || isPersonalTab || isGstTab))}
+            title={
+              kycLocked && (isBankTab || isPersonalTab || isGstTab)
+                ? "These details are locked after KYC verification"
+                : activeErrors[0] || "Save your changes"
+            }
             className="bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[18px] py-[9px] text-[13px] font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-[6px]"
           >
             <span>⛁</span>
@@ -508,14 +508,28 @@ export default function ProfilePage() {
         <div className="bg-white border border-[#E2D4B8] rounded-[14px] p-[28px] mt-[22px] max-w-[1000px]">
           <div className="text-[18px] font-semibold text-[#2F3A22]">Personal Information</div>
           <div className="text-[13px] text-[#8A9270] mt-[4px]">Manage your personal details</div>
+
+          {kycLocked && (
+            <div className="mt-[16px] rounded-[10px] bg-[#EDF0E4] border border-[#CBD7B5] px-[14px] py-[11px] flex gap-[10px]">
+              <span className="text-[15px] leading-none mt-[1px]">🔒</span>
+              <div className="text-[12.5px] text-[#546B41] leading-[1.6]">
+                <span className="font-semibold">Your KYC is verified.</span> Company name, phone,
+                GSTIN, PAN, Aadhaar and company address are locked — these are the details that were
+                checked against your documents. Something wrong? Contact support and an
+                administrator will update it for you.
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-[20px] mt-[24px]">
             <div>
               <label className="block text-[12px] text-[#6B7556] mb-[8px]">Company name</label>
               <input
                 type="text"
                 value={companyName}
+                disabled={kycLocked}
                 onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
             </div>
             <div>
@@ -532,9 +546,10 @@ export default function ProfilePage() {
               <input
                 type="text"
                 value={phone}
+                disabled={kycLocked}
                 maxLength={IDENTIFIER_RULES.phone.maxLength}
                 onChange={(e) => setPhone(maskIdentifier("phone", e.target.value))}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
               {identifierError("phone", phone) && (
                 <div className="text-[11px] text-[#B4623F] mt-[5px]">
@@ -560,8 +575,9 @@ export default function ProfilePage() {
                     maxLength={IDENTIFIER_RULES.aadhaar.maxLength}
                     placeholder="1234 5678 9012"
                     value={aadhaarNumber}
+                    disabled={kycLocked}
                     onChange={(e) => setAadhaarNumber(maskIdentifier("aadhaar", e.target.value))}
-                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
                   />
                   {identifierError("aadhaar", aadhaarNumber) && (
                     <div className="text-[11px] text-[#B4623F] mt-[5px]">
@@ -576,14 +592,14 @@ export default function ProfilePage() {
                   <label className="block text-[12px] text-[#6B7556] mb-[8px]">Front Side *</label>
                   <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ aadhaarFrontPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
                     {aadhaarFrontPreview ? (
-                      <img src={aadhaarFrontPreview} alt="Aadhaar Front" className="w-full h-[90px] object-cover rounded-[6px]" />
+                      <KycPreview value={aadhaarFrontPreview} alt="Aadhaar Front" />
                     ) : (
                       <>
                         <span className="text-[22px]">📄</span>
-                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>JPG, JPEG or PNG<br/>up to 2MB</span>
                       </>
                     )}
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                    <input type="file" accept={UPLOAD_ACCEPT} disabled={kycLocked} className="hidden" onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) { setAadhaarFront(f); setAadhaarFrontPreview(URL.createObjectURL(f)); }
                     }} />
@@ -594,14 +610,14 @@ export default function ProfilePage() {
                   <label className="block text-[12px] text-[#6B7556] mb-[8px]">Back Side *</label>
                   <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ aadhaarBackPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
                     {aadhaarBackPreview ? (
-                      <img src={aadhaarBackPreview} alt="Aadhaar Back" className="w-full h-[90px] object-cover rounded-[6px]" />
+                      <KycPreview value={aadhaarBackPreview} alt="Aadhaar Back" />
                     ) : (
                       <>
                         <span className="text-[22px]">📄</span>
-                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>JPG, JPEG or PNG<br/>up to 2MB</span>
                       </>
                     )}
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                    <input type="file" accept={UPLOAD_ACCEPT} disabled={kycLocked} className="hidden" onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) { setAadhaarBack(f); setAadhaarBackPreview(URL.createObjectURL(f)); }
                     }} />
@@ -621,8 +637,9 @@ export default function ProfilePage() {
                     maxLength={IDENTIFIER_RULES.pan.maxLength}
                     placeholder="ABCDE1234F"
                     value={pan}
+                    disabled={kycLocked}
                     onChange={(e) => setPan(maskIdentifier("pan", e.target.value))}
-                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none"
+                    className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
                   />
                   {identifierError("pan", pan) && (
                     <div className="text-[11px] text-[#B4623F] mt-[5px]">
@@ -637,14 +654,14 @@ export default function ProfilePage() {
                   <label className="block text-[12px] text-[#6B7556] mb-[8px]">Front Side *</label>
                   <label className={`flex flex-col items-center justify-center gap-[8px] border-2 border-dashed rounded-[10px] p-[16px] cursor-pointer transition-colors ${ panFrontPreview ? 'border-[#546B41] bg-[#EDF0E4]' : 'border-[#D8CBAE] bg-[#FFF8EC] hover:border-[#546B41]' }`}>
                     {panFrontPreview ? (
-                      <img src={panFrontPreview} alt="PAN Front" className="w-full h-[90px] object-cover rounded-[6px]" />
+                      <KycPreview value={panFrontPreview} alt="PAN Front" />
                     ) : (
                       <>
                         <span className="text-[22px]">🪪</span>
-                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>PNG, JPG up to 5MB</span>
+                        <span className="text-[11px] text-[#8A9270] text-center">Click to upload<br/>JPG, JPEG or PNG<br/>up to 2MB</span>
                       </>
                     )}
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+                    <input type="file" accept={UPLOAD_ACCEPT} disabled={kycLocked} className="hidden" onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) { setPanFront(f); setPanFrontPreview(URL.createObjectURL(f)); }
                     }} />
@@ -735,6 +752,17 @@ export default function ProfilePage() {
         <div className="bg-white border border-[#E2D4B8] rounded-[14px] p-[28px] mt-[22px] max-w-[1000px]">
           <div className="text-[18px] font-semibold text-[#2F3A22]">GST Identification</div>
           <div className="text-[13px] text-[#8A9270] mt-[4px]">Configure your GSTIN for billing compliance</div>
+
+          {kycLocked && (
+            <div className="mt-[16px] rounded-[10px] bg-[#EDF0E4] border border-[#CBD7B5] px-[14px] py-[11px] flex gap-[10px]">
+              <span className="text-[15px] leading-none mt-[1px]">🔒</span>
+              <div className="text-[12.5px] text-[#546B41] leading-[1.6]">
+                <span className="font-semibold">Locked after KYC verification.</span> Your GSTIN was
+                checked during onboarding, so it can only be changed by an administrator. Contact
+                support if it needs correcting.
+              </div>
+            </div>
+          )}
           <div className="mt-[24px] max-w-md">
             <div>
               <label className="block text-[12px] text-[#6B7556] mb-[8px]">GSTIN Number</label>
@@ -743,9 +771,10 @@ export default function ProfilePage() {
                   type="text"
                   placeholder="e.g. 24AAAAA0000A1Z5"
                   value={gstin}
+                  disabled={kycLocked}
                   maxLength={IDENTIFIER_RULES.gstin.maxLength}
                   onChange={(e) => { setGstin(maskIdentifier("gstin", e.target.value)); setGstVerified(false); }}
-                  className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                  className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
                 />
                 <button
                   onClick={handleVerifyGst}
@@ -799,8 +828,8 @@ export default function ProfilePage() {
 
           <button
             onClick={handleSaveProfile}
-            disabled={loading || profileErrors.length > 0}
-            title={profileErrors[0] || "Save GST & tax details"}
+            disabled={loading || kycLocked || profileErrors.length > 0}
+            title={kycLocked ? "Locked after KYC verification — raise a support ticket to change it" : profileErrors[0] || "Save GST & tax details"}
             className="mt-[24px] inline-block bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[22px] py-[11px] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
           >
             {loading ? "Saving..." : "Save GST & Tax Details"}
@@ -813,6 +842,27 @@ export default function ProfilePage() {
         <div className="bg-white border border-[#E2D4B8] rounded-[14px] p-[28px] mt-[22px] max-w-[1000px]">
           <div className="text-[18px] font-semibold text-[#2F3A22]">Bank Account Details</div>
           <div className="text-[13px] text-[#8A9270] mt-[4px]">Configure remittance bank details for COD payouts</div>
+
+          {kycLocked && (
+            <div className="mt-[16px] rounded-[10px] bg-[#FFFBEB] border border-[#F3E1C8] px-[14px] py-[12px] flex gap-[10px] items-start">
+              <span className="text-[15px] leading-none mt-[1px]">🔒</span>
+              <div className="flex-1">
+                <div className="text-[12.5px] text-[#a9842e] leading-[1.6]">
+                  <span className="font-semibold">Locked after KYC verification.</span> Your COD
+                  remittance is paid into this account, so it can only be changed by an
+                  administrator once verified — that is what stops anyone who gets into your account
+                  from redirecting your payouts.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => router.push("/dashboard/tickets?topic=bank_account_change")}
+                  className="mt-[10px] bg-white border border-[#E6D6A8] text-[#a9842e] rounded-[8px] px-[14px] py-[8px] text-[12.5px] font-semibold cursor-pointer hover:bg-[#F7EFDA] transition-colors"
+                >
+                  Request a change
+                </button>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-[20px] mt-[24px]">
             <div>
               <label className="block text-[12px] text-[#6B7556] mb-[8px]">Account Holder Name</label>
@@ -820,8 +870,9 @@ export default function ProfilePage() {
                 type="text"
                 placeholder="Name on bank account"
                 value={bankAccountName}
+                disabled={kycLocked}
                 onChange={(e) => setBankAccountName(e.target.value)}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
             </div>
             <div>
@@ -830,9 +881,10 @@ export default function ProfilePage() {
                 type="text"
                 placeholder="Bank account number"
                 value={bankAccountNumber}
+                disabled={kycLocked}
                 maxLength={IDENTIFIER_RULES.bankAccount.maxLength}
                 onChange={(e) => setBankAccountNumber(maskIdentifier("bankAccount", e.target.value))}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
               {identifierError("bankAccount", bankAccountNumber) && (
                 <div className="text-[11px] text-[#B4623F] mt-[5px]">
@@ -846,9 +898,10 @@ export default function ProfilePage() {
                 type="text"
                 placeholder="e.g. SBIN0001234"
                 value={bankIfsc}
+                disabled={kycLocked}
                 maxLength={IDENTIFIER_RULES.ifsc.maxLength}
                 onChange={(e) => setBankIfsc(maskIdentifier("ifsc", e.target.value))}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] font-mono uppercase outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
               {identifierError("ifsc", bankIfsc) && (
                 <div className="text-[11px] text-[#B4623F] mt-[5px]">
@@ -859,8 +912,8 @@ export default function ProfilePage() {
           </div>
           <button
             onClick={handleSaveBilling}
-            disabled={loading || billingErrors.length > 0}
-            title={billingErrors[0] || "Save bank account details"}
+            disabled={loading || kycLocked || billingErrors.length > 0}
+            title={kycLocked ? "Locked after KYC verification — raise a support ticket to change it" : billingErrors[0] || "Save bank account details"}
             className="mt-[24px] inline-block bg-[#546B41] hover:bg-[#455835] text-[#FFF8EC] rounded-[8px] px-[22px] py-[11px] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
           >
             {loading ? "Saving..." : "Save Bank Account Details"}
@@ -1028,7 +1081,7 @@ export default function ProfilePage() {
                 placeholder="e.g. mybrand"
                 value={brandForm.customUrl}
                 onChange={(e) => setBrandForm((f) => ({ ...f, customUrl: e.target.value }))}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
               <div className="text-[11px] text-[#8A9270] mt-[6px] font-mono">
                 https://www.mozopost.live/{brandForm.customUrl || "yourbrand"}/track
@@ -1041,7 +1094,7 @@ export default function ProfilePage() {
                 placeholder="Your brand name"
                 value={brandForm.brandName}
                 onChange={(e) => setBrandForm((f) => ({ ...f, brandName: e.target.value }))}
-                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none"
+                className="w-full bg-[#FFF8EC] border border-[#E2D4B8] rounded-[8px] px-[14px] py-[11px] text-[14px] text-[#2F3A22] outline-none disabled:bg-[#F1EDE1] disabled:text-[#8A9270] disabled:cursor-not-allowed"
               />
             </div>
             <div>

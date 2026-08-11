@@ -3,6 +3,8 @@
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { api, apiErrorMessage } from "@/lib/api";
+import { openAuthedFile } from "@/lib/authedFile";
+import { UPLOAD_ACCEPT, readUploadAsDataUrl } from "@/lib/uploads";
 import { Modal } from "@/components/ui/Modal";
 
 const STATUS_COLOR: Record<string, { bg: string; text: string }> = {
@@ -21,6 +23,37 @@ export default function TicketsPage() {
 
   useEffect(() => {
     setMounted(true);
+  }, []);
+
+  /**
+   * Opened from Profile → Bank Accounts, where the fields are locked after KYC
+   * verification. That screen has no way to change them, so it sends the seller
+   * here with the ticket already framed rather than leaving them to work out
+   * which category a payout-account change belongs to.
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (new URLSearchParams(window.location.search).get("topic") !== "bank_account_change") return;
+
+    // Consume the parameter. It is an instruction to open the form once, not a
+    // description of the page — leaving it in the address bar reopened the modal
+    // on every refresh, including after the ticket had already been submitted.
+    // `replaceState` drops it without a navigation and without adding a history
+    // entry, so Back still returns to the profile page the seller came from.
+    window.history.replaceState(null, "", window.location.pathname);
+
+    setForm((p) => ({
+      ...p,
+      type: "bank_account_change",
+      subject: "Request to change bank account details",
+      description:
+        "Please update my COD remittance account.\n\n" +
+        "Account holder name:\n" +
+        "Account number:\n" +
+        "IFSC:\n\n" +
+        "Attaching a cancelled cheque or bank statement as proof.",
+    }));
+    setIsModalOpen(true);
   }, []);
 
   const [form, setForm] = useState({
@@ -45,28 +78,13 @@ export default function TicketsPage() {
     setUploading(true);
     setUploadError("");
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const base64 = reader.result as string;
-        try {
-          const { data } = await api.post("/upload", {
-            name: file.name,
-            data: base64,
-          });
-          setForm((p) => ({ ...p, attachmentUrl: data.url }));
-        } catch (err) {
-          setUploadError(apiErrorMessage(err));
-        } finally {
-          setUploading(false);
-        }
-      };
-      reader.onerror = () => {
-        setUploadError("Failed to read file");
-        setUploading(false);
-      };
-      reader.readAsDataURL(file);
+      // Rejects with the reason when the file is the wrong type or over 2MB.
+      const base64 = await readUploadAsDataUrl(file);
+      const { data } = await api.post("/upload", { name: file.name, data: base64 });
+      setForm((p) => ({ ...p, attachmentUrl: data.url }));
     } catch (err) {
-      setUploadError("An error occurred during file selection");
+      setUploadError(apiErrorMessage(err));
+    } finally {
       setUploading(false);
     }
   }
@@ -258,7 +276,8 @@ export default function TicketsPage() {
                     <div className="flex gap-2">
                       {t.attachment_url && (
                         <a
-                          href={`${api.defaults.baseURL?.replace("/api/v1", "") || ""}${t.attachment_url}`}
+                          onClick={(e) => { e.preventDefault(); openAuthedFile(t.attachment_url!); }}
+                          href="#"
                           target="_blank"
                           rel="noreferrer"
                           title="View Attachment"
@@ -405,6 +424,7 @@ export default function TicketsPage() {
                           </option>
                           <option value="shipment_issue">Shipment Issue</option>
                           <option value="ndr">NDR / Delivery Issue</option>
+                          <option value="bank_account_change">Bank Account Change</option>
                           <option value="other">Other</option>
                         </select>
                         <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-[#546B41]">
@@ -465,7 +485,7 @@ export default function TicketsPage() {
                       >
                         <input
                           type="file"
-                          accept="image/*,application/pdf"
+                          accept={UPLOAD_ACCEPT}
                           onChange={handleFileChange}
                           className="hidden"
                         />

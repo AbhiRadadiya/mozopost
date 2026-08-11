@@ -52,13 +52,16 @@ adminRouter.use(requireAuth, requireRole('master_admin', 'super_admin'));
 adminRouter.get(
   '/platform-defaults',
   ah(async (_req, res) => {
+    const cyclesRes = await query(`SELECT * FROM payment_cycles ORDER BY created_at ASC`);
     res.json({
       defaultPaymentCycle: await defaultPaymentCycle(),
-      selectablePaymentCycles: SELECTABLE_PAYMENT_CYCLES,
+      selectablePaymentCycles: cyclesRes,
       defaultBillingMode: DEFAULT_BILLING_MODE,
     });
   }),
 );
+
+
 
 adminRouter.get(
   '/merchants',
@@ -67,6 +70,10 @@ adminRouter.get(
       `SELECT s.id, s.business_name, s.gstin, s.pan, s.bank_account_name, s.bank_account_number,
               s.bank_ifsc, s.payment_cycle,
               s.aadhaar_number, s.aadhaar_front_url, s.aadhaar_back_url, s.pan_front_url,
+              -- Filled by the seller's GST verification, which writes the address
+              -- the GST portal holds into its own column. The onboarding modal
+              -- falls back to it when the seller never typed a company address.
+              s.gst_address, s.gst_verified,
               s.account_manager_id, s.sales_manager_id, s.created_at, s.is_prime, s.billing_mode, s.credit_limit,
               u.email, u.phone, u.status, u.kyc_status, u.first_name, u.last_name,
               s.merchant_level, s.company_address,
@@ -995,12 +1002,64 @@ adminRouter.patch(
   ah(async (req, res) => {
     const { utrNumber, paymentMode, bankReference } = req.body;
     if (!utrNumber) throw new ApiError(400, 'UTR number is required');
-    await query(
-      `UPDATE cod_remittances SET utr_number=$1, payment_mode=$2, bank_reference=$3,
-       status='settled', settled_at=NOW(), settled_by=$4
-       WHERE id=$5`,
-      [utrNumber, paymentMode || 'neft', bankReference || null, req.user!.sub, req.params.id],
-    );
+    const remittanceId = req.params.id;
+    
+    await withTransaction(async (client) => {
+      // 1. Fetch remittance and lock it
+      const remRes = await client.query(`SELECT * FROM cod_remittances WHERE id = $1 FOR UPDATE`, [remittanceId]);
+      const remittance = remRes.rows[0];
+      if (!remittance) throw new ApiError(404, 'Settlement not found');
+      if (remittance.status === 'settled') throw new ApiError(400, 'Already settled');
+      
+      // 2. Fetch seller
+      const sellerRes = await client.query(`SELECT * FROM sellers WHERE id = $1`, [remittance.seller_id]);
+      const seller = sellerRes.rows[0];
+      if (!seller) throw new ApiError(404, 'Seller not found');
+
+      let finalNetAmount = parseFloat(remittance.net_amount || '0');
+      let recoveredAmount = 0;
+      
+      // 3. Billing Mode deduction logic
+      if (seller.billing_mode === 'billing') {
+        const walletRes = await client.query(`SELECT * FROM wallets WHERE seller_id = $1 FOR UPDATE`, [seller.id]);
+        const wallet = walletRes.rows[0];
+        
+        if (wallet) {
+          const walletBal = parseFloat(wallet.balance || '0');
+          if (walletBal < 0) {
+            const debt = Math.abs(walletBal);
+            recoveredAmount = Math.min(debt, finalNetAmount);
+            
+            if (recoveredAmount > 0) {
+              // Update net amount and log wallet due
+              finalNetAmount -= recoveredAmount;
+              
+              // Add back to wallet
+              await client.query(
+                `UPDATE wallets SET balance = balance + $1 WHERE id = $2`,
+                [recoveredAmount, wallet.id]
+              );
+              
+              // Log wallet transaction
+              await client.query(
+                `INSERT INTO wallet_transactions (wallet_id, type, amount, description, reference_id, status)
+                 VALUES ($1, 'credit', $2, $3, $4, 'success')`,
+                [wallet.id, recoveredAmount, `COD Freight Debt Recovery (Batch BAT-${remittanceId.substring(0,4).toUpperCase()})`, remittanceId]
+              );
+            }
+          }
+        }
+      }
+      
+      // 4. Update the remittance
+      await client.query(
+        `UPDATE cod_remittances 
+         SET utr_number=$1, payment_mode=$2, bank_reference=$3, status='settled', settled_at=NOW(), settled_by=$4, net_amount=$5, wallet_due=$6
+         WHERE id=$7`,
+        [utrNumber, paymentMode || 'neft', bankReference || null, req.user!.sub, finalNetAmount, recoveredAmount, remittanceId]
+      );
+    });
+    
     res.json({ message: `UTR ${utrNumber} recorded and settlement marked as settled` });
   }),
 );

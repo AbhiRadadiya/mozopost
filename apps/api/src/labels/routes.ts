@@ -6,6 +6,8 @@ import path from 'path';
 import fs from 'fs';
 import { query, queryOne } from '../db/pool';
 import { ah, ApiError, requireAuth, requireRole, AuthedRequest } from '../middleware';
+import { getFile, keyFromStoredPath } from '../storage';
+import { discardReplacedFiles } from '../storage/replace';
 
 export const labelSettingsRouter = Router();
 
@@ -52,6 +54,22 @@ const labelSettingsSchema = z.object({
   returnAddress:  z.string().max(500).optional().nullable(),
   showMobile:     z.boolean().optional().nullable(),
   labelImageUrl:  z.string().max(500).optional().nullable().or(z.literal('')),
+  /**
+   * Up to four certification badges. The screen has always advertised four; only
+   * one slot was ever wired up, so this replaces the single `labelImageUrl`.
+   * Paths only — the files themselves went through POST /upload, which is where
+   * type and size are enforced.
+   */
+  badgeUrls: z
+    .array(
+      // Validated with the storage module's own parser rather than a regex
+      // copied to here. The copy said `/uploads/<name>` with no slashes, and
+      // silently started rejecting every real badge the moment keys gained
+      // folders — `/uploads/sellers/<id>/badges/<uuid>.png`.
+      z.string().refine((v) => keyFromStoredPath(v) !== null, 'Not an uploaded file path'),
+    )
+    .max(4, 'At most 4 badges')
+    .optional(),
 });
 
 // ── PATCH SETTINGS ────────────────────────────────────────────────
@@ -72,12 +90,35 @@ labelSettingsRouter.patch('/settings', requireAuth, requireRole('seller'), ah(as
       fields.push(`${map[k]}=$${params.length}`);
     }
   }
+
+  // `badge_urls` is jsonb, so it goes in as JSON text rather than as a pg array.
+  // The first badge is mirrored onto the old single column so anything still
+  // reading `label_image_url` keeps working.
+  let replacedBadges: string[] = [];
+  if (dto.badgeUrls !== undefined) {
+    // What is being dropped — a badge the seller removed, or one they replaced.
+    // Read before the write, discarded after it.
+    const before = await queryOne<{ badge_urls: string[] | null }>(
+      `SELECT badge_urls FROM label_settings WHERE seller_id=$1`,
+      [sid],
+    );
+    replacedBadges = Array.isArray(before?.badge_urls) ? before!.badge_urls : [];
+
+    params.push(JSON.stringify(dto.badgeUrls));
+    fields.push(`badge_urls=$${params.length}::jsonb`);
+    params.push(dto.badgeUrls[0] ?? null);
+    fields.push(`label_image_url=$${params.length}`);
+  }
   if (!fields.length) throw new ApiError(400, 'No fields to update');
   params.push(sid);
   await query(
     `UPDATE label_settings SET ${fields.join(', ')}, updated_at=NOW() WHERE seller_id=$${params.length}`,
     params,
   );
+  if (dto.badgeUrls !== undefined) {
+    discardReplacedFiles(replacedBadges, dto.badgeUrls);
+  }
+
   res.json({ message: 'Label settings saved' });
 }));
 
@@ -121,6 +162,25 @@ async function generateBarcode(text: string): Promise<Buffer> {
 function formatDate(d: Date): string {
   return `${d.getDate().toString().padStart(2, '0')}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getFullYear()}`;
 }
+
+/**
+ * `openImage` has been in PDFKit for years (js/pdfkit.js) but is missing from
+ * @types/pdfkit. Declared here rather than reaching for `any`, so registering a
+ * badge once and reusing it stays type-checked.
+ *
+ * It matters because `doc.image(buffer)` caches only when the source is a file
+ * path — hand it a Buffer and PDFKit re-embeds the whole file on every call.
+ */
+interface OpenedImage {
+  width: number;
+  height: number;
+}
+interface DocumentWithOpenImage {
+  openImage(src: Buffer): OpenedImage;
+  image(src: OpenedImage, x: number, y: number, options?: PDFKit.Mixins.ImageOption): void;
+}
+const imageApi = (doc: InstanceType<typeof PDFDocument>): DocumentWithOpenImage =>
+  doc as unknown as DocumentWithOpenImage;
 
 function drawHLine(doc: InstanceType<typeof PDFDocument>, y: number, x1?: number, x2?: number) {
   doc.moveTo(x1 ?? 10, y).lineTo(x2 ?? doc.page.width - 10, y).lineWidth(1).stroke('#000');
@@ -201,7 +261,49 @@ labelSettingsRouter.get('/generate', requireAuth, requireRole('seller'), ah(asyn
   const PAGE_W = 288;
   const PAGE_H = 432;
 
+  /**
+   * The seller's certification badges, fetched once rather than per label — the
+   * same handful of images would otherwise be pulled from storage for every
+   * order in a 200-label batch.
+   *
+   * A badge that fails to load is dropped instead of failing the batch: a broken
+   * image must not cost a seller their whole print run. Only JPG and PNG are
+   * accepted at upload, which is exactly what PDFKit can embed, so nothing needs
+   * converting here.
+   */
+  const badgePaths: string[] = Array.isArray(settings.badge_urls) ? settings.badge_urls : [];
+  const badgeBuffers: Buffer[] = [];
+  for (const storedPath of badgePaths.slice(0, 4)) {
+    const key = keyFromStoredPath(storedPath);
+    if (!key) continue;
+    try {
+      const file = await getFile(key);
+      if (file) badgeBuffers.push(file.body);
+    } catch (err) {
+      console.error('[labels] badge load failed', storedPath, err);
+    }
+  }
+
   const doc = new PDFDocument({ size: [PAGE_W, PAGE_H], margin: 0, autoFirstPage: false });
+
+  /**
+   * Registered with the document ONCE, not per page.
+   *
+   * Handing `doc.image()` a Buffer embeds a fresh copy of the file every call,
+   * so four badges across a 200-label batch would write 800 copies of the same
+   * few images — a PDF hundreds of megabytes wide. `openImage` registers each
+   * one as a single reusable object that every page then points at.
+   */
+  const badgeImages = badgeBuffers
+    .map((buf) => {
+      try {
+        return imageApi(doc).openImage(buf);
+      } catch (err) {
+        console.error('[labels] badge is not a usable JPG/PNG', err);
+        return null;
+      }
+    })
+    .filter((img): img is OpenedImage => img !== null);
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="mozopost_labels_${Date.now()}.pdf"`);
@@ -612,6 +714,37 @@ labelSettingsRouter.get('/generate', requireAuth, requireRole('seller'), ah(asyn
       doc.font('Helvetica-Bold').fontSize(8).text('Items:', 14, y + 6);
       doc.font('Helvetica').fontSize(8).text(`${productDesc}  × ${numPcs}  =  Rs. ${declaredVal.toFixed(2)}`, 14, y + 18, { width: PAGE_W - 28 });
       y += 35;
+    }
+
+    // ── Certification badges ──────────────────────────────────────
+    //
+    // Drawn after the template branches so all four layouts get them from one
+    // place, and pinned to the bottom of the label rather than following `y` —
+    // every template ends at a different height, and a strip that floated would
+    // land somewhere different on each one.
+    //
+    // Whatever the seller uploaded is what prints: one badge prints one, four
+    // print four, none prints nothing at all.
+    if (badgeImages.length) {
+      const size = 26;
+      const gap = 8;
+      const stripW = badgeImages.length * size + (badgeImages.length - 1) * gap;
+      const startX = (PAGE_W - stripW) / 2;
+      const badgeY = PAGE_H - 14 - size;
+
+      badgeImages.forEach((img, i) => {
+        try {
+          // `fit` keeps the aspect ratio inside the square, so a wide logo is
+          // letterboxed rather than squashed.
+          imageApi(doc).image(img, startX + i * (size + gap), badgeY, {
+            fit: [size, size],
+            align: 'center',
+            valign: 'center',
+          });
+        } catch (err) {
+          console.error('[labels] badge render failed', err);
+        }
+      });
     }
   }
 

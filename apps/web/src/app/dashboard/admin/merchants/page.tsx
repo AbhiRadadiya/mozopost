@@ -64,6 +64,7 @@ export default function SellersPage() {
   const [staff, setStaff] = useState<StaffOption[]>([]);
   /** Super Admin → Global Settings → default_payment_cycle. */
   const [platformCycle, setPlatformCycle] = useState<string>("D2");
+  const [selectableCycles, setSelectableCycles] = useState<any[]>([]);
 
   // Onboard State
   const [onboardForm, setOnboardForm] = useState({
@@ -90,6 +91,9 @@ export default function SellersPage() {
       setMerchants(data.merchants);
       if (defaultsRes.data?.defaultPaymentCycle) {
         setPlatformCycle(defaultsRes.data.defaultPaymentCycle);
+      }
+      if (defaultsRes.data?.selectablePaymentCycles) {
+        setSelectableCycles(defaultsRes.data.selectablePaymentCycles || []);
       }
       setStaff(
         (staffRes.data.staff || []).map((s: any) => ({
@@ -410,9 +414,10 @@ export default function SellersPage() {
       <OnboardApproveModal
         mode="edit"
         isOpen={!!editSeller}
-        seller={editSeller}
+        seller={editSeller as any}
         staff={staff}
         platformCycle={platformCycle}
+        selectableCycles={selectableCycles}
         onClose={() => setEditSeller(null)}
         onSaved={load}
       />

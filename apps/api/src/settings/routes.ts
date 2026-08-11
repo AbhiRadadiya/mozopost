@@ -9,6 +9,7 @@ import {
   IdentifierKind,
   normaliseIdentifier,
 } from '../config/identifiers';
+import { discardReplacedFiles } from '../storage/replace';
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAuth, requireRole('seller'));
@@ -24,6 +25,98 @@ function sellerIdOf(req: AuthedRequest): string {
   if (!req.user!.sellerId) throw new ApiError(403, 'Not a seller');
   return req.user!.sellerId;
 }
+
+/**
+ * What a seller may no longer change once Master Admin has verified them.
+ *
+ * These are the values the verification was ABOUT — the exec checked this GSTIN,
+ * this PAN, this Aadhaar, this address against the documents on screen. Letting
+ * the seller edit them afterwards would mean a verified account quietly carrying
+ * details nobody ever checked, and the badge would say otherwise.
+ *
+ * Everything else on the profile stays open: return address, business type and
+ * the label settings are operational, not identity, and a seller should not need
+ * a support ticket to fix a typo in one.
+ *
+ * Admin is not subject to this — Onboard & Approve and Sellers → Edit write the
+ * same columns through their own routes precisely so corrections stay possible.
+ */
+const KYC_LOCKED_FIELDS: Record<string, string> = {
+  business_name: 'Company name',
+  phone: 'Phone number',
+  gstin: 'GSTIN',
+  pan: 'PAN',
+  aadhaar_number: 'Aadhaar number',
+  aadhaar_front_url: 'Aadhaar (front)',
+  aadhaar_back_url: 'Aadhaar (back)',
+  pan_front_url: 'PAN card',
+  company_address: 'Company address',
+  // The settlement account. Locked for the same reason as the rest, and with the
+  // sharpest consequence if it is not: COD remittance pays out to whatever is on
+  // this row, so a verified seller who could edit it could redirect their own
+  // money — or have it redirected for them by anyone who took over the account.
+  bank_account_name: 'Bank account holder',
+  bank_account_number: 'Bank account number',
+  bank_ifsc: 'Bank IFSC',
+};
+
+/**
+ * Refuses a seller's own edit to anything the verification covered.
+ *
+ * Call BEFORE writing. Nothing in these handlers is transactional, so a check
+ * placed after the first update has already saved half the request by the time
+ * it refuses the rest.
+ *
+ * `proposed` holds the value each column would land on, already normalised the
+ * same way the write normalises it — an `undefined` entry means the request does
+ * not touch that column.
+ *
+ * Values are COMPARED, not merely detected: the profile form posts every field
+ * on every save, so a seller changing their return address sends an unchanged
+ * GSTIN along with it. Refusing on presence would lock them out of the fields
+ * that are still theirs to edit.
+ *
+ * Admin routes do not go through here — Onboard & Approve and Sellers → Edit
+ * write these columns directly, which is what keeps corrections possible.
+ */
+async function assertKycUnlocked(
+  sellerId: string,
+  proposed: Record<string, unknown>,
+): Promise<void> {
+  const verified = await queryOne<{ ok: boolean }>(
+    `SELECT (u.kyc_status = 'verified') AS ok
+       FROM sellers s JOIN users u ON u.id = s.user_id
+      WHERE s.id = $1`,
+    [sellerId],
+  );
+  if (!verified?.ok) return;
+
+  const stored = await queryOne<Record<string, string | null>>(
+    `SELECT s.business_name, s.gstin, s.pan, s.aadhaar_number, s.aadhaar_front_url,
+            s.aadhaar_back_url, s.pan_front_url, s.company_address,
+            s.bank_account_name, s.bank_account_number, s.bank_ifsc, u.phone
+       FROM sellers s JOIN users u ON u.id = s.user_id
+      WHERE s.id = $1`,
+    [sellerId],
+  );
+
+  const attempted = Object.entries(KYC_LOCKED_FIELDS)
+    .filter(([column]) => {
+      const next = proposed[column];
+      if (next === undefined) return false;
+      return String(next ?? '') !== String(stored?.[column] ?? '');
+    })
+    .map(([, label]) => label);
+
+  if (attempted.length) {
+    throw new ApiError(
+      403,
+      `${attempted.join(', ')} cannot be changed after KYC verification. ` +
+        'Raise a support ticket and an administrator will update it for you.',
+    );
+  }
+}
+
 
 /**
  * Normalise and check one identifier against the shared rules.
@@ -56,7 +149,7 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
   const sellerId = sellerIdOf(req);
   const userId = req.user!.sub;
 
-  const user = await queryOne(`SELECT first_name || ' ' || COALESCE(last_name, '') AS name, email, phone AS phone_number FROM users WHERE id=$1`, [userId]);
+  const user = await queryOne(`SELECT first_name || ' ' || COALESCE(last_name, '') AS name, email, phone AS phone_number, kyc_status FROM users WHERE id=$1`, [userId]);
   const seller = await queryOne(`SELECT business_name, business_type, gstin, pan, bank_account_name, bank_account_number, bank_ifsc, auto_allocate_courier, company_address, return_address, same_address, gst_verified, gst_trade_name, gst_constitution, gst_status, gst_address, payment_cycle, aadhaar_number, aadhaar_front_url, aadhaar_back_url, pan_front_url FROM sellers WHERE id=$1`, [sellerId]);
 
   // `sellers.payment_cycle = NULL` means this seller follows the platform
@@ -131,6 +224,13 @@ settingsRouter.get('/', ah(async (req: AuthedRequest, res) => {
       gst_constitution: seller?.gst_constitution || '',
       gst_status: seller?.gst_status || '',
       gst_address: seller?.gst_address || '',
+      /**
+       * Drives the read-only state on the KYC fields. The API refuses the change
+       * regardless, but a disabled input with a reason beats a form that looks
+       * editable and then throws a 403 on save.
+       */
+      kyc_status: user?.kyc_status || 'pending',
+      kyc_locked: user?.kyc_status === 'verified',
       aadhaar_number: seller?.aadhaar_number || '',
       aadhaar_front_url: seller?.aadhaar_front_url || '',
       aadhaar_back_url: seller?.aadhaar_back_url || '',
@@ -167,6 +267,26 @@ settingsRouter.patch('/profile', ah(async (req: AuthedRequest, res) => {
     // `pan`; it is only sent when typed, so it wins when present.
     aadhaar_number, aadhaar_front_url, aadhaar_back_url, pan_number, pan_front_url,
   } = req.body;
+
+  await assertKycUnlocked(sellerId, {
+    business_name,
+    phone: phone_number,
+    gstin: gstin === undefined ? undefined : normaliseIdentifier('gstin', String(gstin ?? '')),
+    pan:
+      pan_number !== undefined
+        ? normaliseIdentifier('pan', String(pan_number ?? ''))
+        : pan === undefined
+          ? undefined
+          : normaliseIdentifier('pan', String(pan ?? '')),
+    aadhaar_number:
+      aadhaar_number === undefined
+        ? undefined
+        : normaliseIdentifier('aadhaar', String(aadhaar_number ?? '')),
+    aadhaar_front_url,
+    aadhaar_back_url,
+    pan_front_url,
+    company_address,
+  });
 
   if (name !== undefined || phone_number !== undefined) {
     const userFields = [];
@@ -229,11 +349,31 @@ settingsRouter.patch('/profile', ah(async (req: AuthedRequest, res) => {
     sellerFields.push(`${column}=$${sellerParams.length}`);
   }
   if (sellerFields.length) {
+    // Re-uploading a card writes a new object and repoints the row at it. Read
+    // what was there first so the superseded file can be removed afterwards —
+    // otherwise every replacement leaves an unreachable copy in the bucket.
+    const DOC_COLUMNS = ['aadhaar_front_url', 'aadhaar_back_url', 'pan_front_url'] as const;
+    const before = await queryOne<Record<string, string | null>>(
+      `SELECT ${DOC_COLUMNS.join(', ')} FROM sellers WHERE id=$1`,
+      [sellerId],
+    );
+
     sellerParams.push(sellerId);
     await query(
       `UPDATE sellers SET ${sellerFields.join(', ')}, updated_at=NOW() WHERE id=$${sellerParams.length}`,
       sellerParams,
     );
+
+    if (before) {
+      const after = await queryOne<Record<string, string | null>>(
+        `SELECT ${DOC_COLUMNS.join(', ')} FROM sellers WHERE id=$1`,
+        [sellerId],
+      );
+      discardReplacedFiles(
+        DOC_COLUMNS.map((c) => before[c]),
+        DOC_COLUMNS.map((c) => after?.[c] ?? null),
+      );
+    }
   }
 
   res.json({ message: 'Profile updated' });
@@ -316,6 +456,10 @@ settingsRouter.patch('/billing', ah(async (req: AuthedRequest, res) => {
     bank_account_number: checkIdentifier('bankAccount', bank_account_number),
     bank_ifsc: checkIdentifier('ifsc', bank_ifsc),
   };
+
+  // Frozen once verified. Checked before the write, and against the stored
+  // values, so re-saving the same account is not mistaken for a change.
+  await assertKycUnlocked(sellerId, incoming);
 
   const fields: string[] = [];
   const params: unknown[] = [];

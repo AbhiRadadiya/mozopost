@@ -25,16 +25,39 @@ const STATUS_COLOR: Record<
   },
 };
 
+const CYCLE_OPTIONS = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "weekly"];
+const CYCLE_LABEL: Record<string, string> = {
+  D1: "D+1 (Next Day)",
+  D2: "D+2",
+  D3: "D+3",
+  D4: "D+4",
+  D5: "D+5",
+  D6: "D+6",
+  D7: "D+7 (Weekly)",
+  weekly: "Weekly",
+};
+
 export default function CodReportsPage() {
   const [stats, setStats] = useState<any>(null);
   const [remittances, setRemittances] = useState<any[]>([]);
+  const [pendingCycleReq, setPendingCycleReq] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [date, setDate] = useState("");
   const [selectedTxns, setSelectedTxns] = useState<Set<string>>(new Set());
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [selectedRemittanceId, setSelectedRemittanceId] = useState<string | null>(null);
+  const [selectedRemittanceId, setSelectedRemittanceId] = useState<
+    string | null
+  >(null);
+
+  // Cycle change request state
+  const [showCyclePanel, setShowCyclePanel] = useState(false);
+  const [reqCycle, setReqCycle] = useState("");
+  const [reqReason, setReqReason] = useState("");
+  const [reqLoading, setReqLoading] = useState(false);
+  const [reqError, setReqError] = useState("");
+  const [reqSuccess, setReqSuccess] = useState(false);
 
   useEffect(() => {
     load();
@@ -47,15 +70,35 @@ export default function CodReportsPage() {
       const qs = new URLSearchParams();
       if (search) qs.append("search", search);
       if (date) qs.append("date", date);
-      
       const { data } = await api.get(`/cod?${qs.toString()}`);
       setStats(data.stats);
       setRemittances(data.remittances);
+      setPendingCycleReq(data.pendingCycleRequest);
       setSelectedTxns(new Set());
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleCycleRequest() {
+    if (!reqCycle) return;
+    setReqLoading(true);
+    setReqError("");
+    try {
+      await api.post("/cod/cycle-change-request", {
+        requestedCycle: reqCycle,
+        reason: reqReason || undefined,
+      });
+      setReqSuccess(true);
+      setReqCycle("");
+      setReqReason("");
+      await load();
+    } catch (err) {
+      setReqError(apiErrorMessage(err));
+    } finally {
+      setReqLoading(false);
     }
   }
 
@@ -68,13 +111,16 @@ export default function CodReportsPage() {
     });
   }
 
+  const billingMode = stats?.billingMode || "wallet";
+  const paymentCycle = stats?.paymentCycle || "D2";
+
   const cards = [
     {
       label: "Total Collected",
       sub: "All time COD volume",
       value: loading
         ? "..."
-        : `₹${(stats?.totalCollected || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
+        : `₹${(stats?.totalCollected || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, "")}`,
       color: "#2F3A22",
       iconBg: "#F6EEDB",
       icon: "💰",
@@ -84,7 +130,7 @@ export default function CodReportsPage() {
       sub: "Awaiting settlement",
       value: loading
         ? "..."
-        : `₹${(stats?.pendingRelease || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
+        : `₹${(stats?.pendingRelease || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, "")}`,
       color: "#D97706",
       iconBg: "#FFFBEB",
       icon: "⏳",
@@ -99,11 +145,11 @@ export default function CodReportsPage() {
       isDate: true,
     },
     {
-      label: `${(stats?.paymentCycle || "D+4").toUpperCase()} Cycle Pending`,
-      sub: "In process cycle",
+      label: `${paymentCycle.toUpperCase()} Payout Pending`,
+      sub: "Upcoming net settlement",
       value: loading
         ? "..."
-        : `₹${(stats?.cyclePending || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, '')}`,
+        : `₹${(stats?.cyclePending || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\.00$/, "")}`,
       color: "#546B41",
       iconBg: "#EDF0E4",
       icon: "🔄",
@@ -113,17 +159,17 @@ export default function CodReportsPage() {
   function handleExport() {
     if (selectedTxns.size === 0) return;
     const toDownload = remittances.filter((r: any) => selectedTxns.has(r.id));
-    
     const header = "Created Date,Due Date,Orders,Amount,Cycle,Status\n";
-    const rows = toDownload.map((r: any) => {
-      const cDate = formatDateShort(r.created_at).replace(/,/g, '');
-      const dDate = formatDateShort(r.due_date).replace(/,/g, '');
-      return `${cDate},${dDate},${r.total_orders},${r.net_amount},${r.payment_cycle},${r.status}`;
-    }).join("\n");
-
-    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+    const rows = toDownload
+      .map((r: any) => {
+        const cDate = formatDateShort(r.created_at).replace(/,/g, "");
+        const dDate = formatDateShort(r.due_date).replace(/,/g, "");
+        return `${cDate},${dDate},${r.total_orders},${r.net_amount},${r.payment_cycle},${r.status}`;
+      })
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const a = document.createElement("a");
     a.href = url;
     a.download = `cod_remittances.csv`;
     document.body.appendChild(a);
@@ -134,7 +180,7 @@ export default function CodReportsPage() {
   }
 
   return (
-    <div className="animate-fade-up mx-auto  pb-12">
+    <div className="animate-fade-up mx-auto pb-12">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
@@ -145,7 +191,154 @@ export default function CodReportsPage() {
             Track Cash-on-Delivery remittances and settlement cycles.
           </p>
         </div>
+        {/* Billing mode + cycle badge */}
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider border ${
+              billingMode === "billing"
+                ? "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]"
+                : "bg-[#EDF0E4] text-[#546B41] border-[#CBD7B5]"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${billingMode === "billing" ? "bg-[#F59E0B]" : "bg-[#546B41]"}`}
+            />
+            {billingMode === "billing" ? "🏦 Billing Mode" : "Wallet Mode"}
+          </span>
+          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FAF4E6] border border-[#E2D4B8] text-[11px] font-bold text-[#2F3A22] uppercase tracking-wider">
+            Cycle: {CYCLE_LABEL[paymentCycle] || paymentCycle}
+          </span>
+          <button
+            onClick={() => {
+              setShowCyclePanel((p) => !p);
+              setReqSuccess(false);
+              setReqError("");
+            }}
+            className="px-3 py-1.5 rounded-lg bg-white border border-[#E2D4B8] text-[11px] font-bold text-[#546B41] hover:bg-[#FAF4E6] transition-colors shadow-sm flex items-center gap-1.5"
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+            >
+              <path d="M12 5v14M5 12l7 7 7-7" />
+            </svg>
+            Change Cycle
+          </button>
+        </div>
       </div>
+
+      {/* Cycle Change Request Panel */}
+      {showCyclePanel && (
+        <div className="mb-6 bg-white border border-[#E2D4B8] rounded-xl shadow-sm p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-[#2F3A22]">
+                Request Settlement Cycle Change
+              </h3>
+              <p className="text-xs text-[#8A9270] mt-0.5">
+                Submit a request to change your COD settlement cycle. Admin will
+                review and approve.
+              </p>
+            </div>
+            <button
+              onClick={() => setShowCyclePanel(false)}
+              className="text-[#8A9270] hover:text-[#2F3A22] transition-colors"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Pending request notice */}
+          {pendingCycleReq && (
+            <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-sm">
+              <div className="font-bold text-[#B45309] flex items-center gap-1.5">
+                ⏳ Pending Request
+              </div>
+              <p className="text-xs text-[#78350F] mt-1">
+                You requested to change from{" "}
+                <strong>{pendingCycleReq.current_cycle}</strong> →{" "}
+                <strong>{pendingCycleReq.requested_cycle}</strong>.
+                {pendingCycleReq.reason &&
+                  ` Reason: "${pendingCycleReq.reason}".`}{" "}
+                Submitted on {formatDateShort(pendingCycleReq.created_at)}.
+              </p>
+            </div>
+          )}
+
+          {!pendingCycleReq && (
+            <>
+              {reqSuccess && (
+                <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-bold text-[#065F46]">
+                  ✓ Request submitted! Admin will review shortly.
+                </div>
+              )}
+              {reqError && (
+                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-bold text-[#991B1B]">
+                  {reqError}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#8A9270] uppercase tracking-wider mb-1.5">
+                    Current Cycle
+                  </label>
+                  <div className="px-3 py-2 bg-[#F8F9F7] border border-[#E2D4B8] rounded-lg text-sm font-bold text-[#8A9270]">
+                    {CYCLE_LABEL[paymentCycle] || paymentCycle}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#8A9270] uppercase tracking-wider mb-1.5">
+                    Requested Cycle <span className="text-red-400">*</span>
+                  </label>
+                  <select
+                    value={reqCycle}
+                    onChange={(e) => setReqCycle(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-[#E2D4B8] rounded-lg text-sm font-medium text-[#2F3A22] outline-none focus:border-[#546B41] transition-colors"
+                  >
+                    <option value="">Select cycle…</option>
+                    {CYCLE_OPTIONS.filter((c) => c !== paymentCycle).map(
+                      (c) => (
+                        <option key={c} value={c}>
+                          {CYCLE_LABEL[c]}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-[#8A9270] uppercase tracking-wider mb-1.5">
+                  Reason (optional)
+                </label>
+                <textarea
+                  value={reqReason}
+                  onChange={(e) => setReqReason(e.target.value)}
+                  rows={2}
+                  placeholder="Why do you need a different cycle?"
+                  className="w-full px-3 py-2 bg-white border border-[#E2D4B8] rounded-lg text-sm text-[#2F3A22] outline-none focus:border-[#546B41] resize-none transition-colors"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  onClick={handleCycleRequest}
+                  disabled={!reqCycle || reqLoading}
+                  className={`px-5 py-2 rounded-lg text-sm font-bold transition-all ${
+                    !reqCycle || reqLoading
+                      ? "bg-[#E2E8D6] text-[#8A9270] cursor-not-allowed"
+                      : "bg-[#546B41] text-white hover:bg-[#3E5230] shadow-md hover:shadow-lg"
+                  }`}
+                >
+                  {reqLoading ? "Submitting…" : "Submit Request"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="mb-6 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-bold text-[#A84A3B]">
@@ -188,7 +381,6 @@ export default function CodReportsPage() {
           <div className="flex items-center gap-2 text-[15px] font-bold text-[#2F3A22]">
             ▤ Remittance History
           </div>
-          
           <div className="flex items-center gap-3 w-full sm:w-auto">
             <div className="relative">
               <input
@@ -206,46 +398,65 @@ export default function CodReportsPage() {
               onChange={(e) => setDate(e.target.value)}
               className="bg-white border border-[#EADFC8] rounded-lg px-4 py-1.5 text-xs text-[#6B7556] outline-none focus:border-[#546B41] font-medium shadow-sm"
             />
-            <button 
+            <button
               onClick={() => {
                 setSearch("");
                 setDate("");
               }}
               className="px-4 py-1.5 bg-white border border-[#EADFC8] text-[#6B7556] text-xs font-bold rounded-lg hover:bg-[#FFF8EC] transition-colors flex items-center gap-1.5 shadow-sm"
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+              >
                 <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                 <polyline points="3 3 3 8 8 8" />
               </svg>
               Reset
             </button>
-            <button 
+            <button
               onClick={handleExport}
               disabled={selectedTxns.size === 0}
               className={`px-4 py-1.5 border border-[#EADFC8] text-xs font-bold rounded-lg transition-colors flex items-center gap-2 shadow-sm ${
-                selectedTxns.size > 0 
-                  ? 'bg-white text-[#6B7556] hover:bg-[#F8F9F7] hover:text-[#2F3A22]'
-                  : 'bg-[#F4F6F0] text-[#A3A898] cursor-not-allowed opacity-70'
+                selectedTxns.size > 0
+                  ? "bg-white text-[#6B7556] hover:bg-[#F8F9F7] hover:text-[#2F3A22]"
+                  : "bg-[#F4F6F0] text-[#A3A898] cursor-not-allowed opacity-70"
               }`}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+              >
                 <path d="M12 5v14M5 12l7 7 7-7" />
               </svg>
               Export {selectedTxns.size > 0 && `(${selectedTxns.size})`}
             </button>
           </div>
         </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-[#F8F9F7] border-b border-[#EADFC8]">
               <tr>
                 <th className="px-5 py-3.5 w-10 text-left">
-                  <input 
-                    type="checkbox" 
+                  <input
+                    type="checkbox"
                     className="rounded border-[#CBD7B5] text-[#546B41] focus:ring-[#546B41] w-4 h-4"
-                    checked={remittances.length > 0 && selectedTxns.size === remittances.length}
+                    checked={
+                      remittances.length > 0 &&
+                      selectedTxns.size === remittances.length
+                    }
                     onChange={(e) => {
-                      if (e.target.checked) setSelectedTxns(new Set(remittances.map(r => r.id)));
+                      if (e.target.checked)
+                        setSelectedTxns(new Set(remittances.map((r) => r.id)));
                       else setSelectedTxns(new Set());
                     }}
                   />
@@ -295,7 +506,7 @@ export default function CodReportsPage() {
                         stroke="#546B41"
                         strokeWidth="2"
                       >
-                        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"></path>
+                        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
                       </svg>
                     </div>
                     <p className="text-sm font-bold text-[#2F3A22]">
@@ -307,15 +518,14 @@ export default function CodReportsPage() {
                 remittances.map((r) => {
                   const statusStyle =
                     STATUS_COLOR[r.status] || STATUS_COLOR.pending;
-
                   return (
                     <tr
                       key={r.id}
                       className="hover:bg-[#F8F9F7] transition-colors"
                     >
                       <td className="px-5 py-4 w-10">
-                        <input 
-                          type="checkbox" 
+                        <input
+                          type="checkbox"
                           className="rounded border-[#CBD7B5] text-[#546B41] focus:ring-[#546B41] w-4 h-4"
                           checked={selectedTxns.has(r.id)}
                           onChange={(e) => {
