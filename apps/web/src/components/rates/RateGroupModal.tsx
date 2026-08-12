@@ -128,6 +128,17 @@ export function RateGroupModal({
       setFormError("Rates cannot be negative.");
       return;
     }
+    /**
+     * The additional rate prices every half kilogram above the heaviest slab.
+     * Left at zero, an overweight parcel is carried for the heaviest slab's
+     * price no matter how heavy it gets, and nothing in any report looks wrong.
+     */
+    if (parsed.some((s) => !(s.addlRate > 0))) {
+      setFormError(
+        "Additional rate must be greater than 0 — it prices every extra 0.5 kg above the heaviest slab.",
+      );
+      return;
+    }
 
     onSubmit({
       courierId,
@@ -259,9 +270,11 @@ export function RateGroupModal({
                   />
                   <input
                     type="number"
-                    min="0"
+                    min="0.01"
                     step="0.01"
+                    required
                     placeholder="35.00"
+                    title="Charged for every extra 0.5 kg above the heaviest slab"
                     value={slab.addlRate}
                     onChange={(e) => patchSlab(i, { addlRate: e.target.value })}
                     className="w-full bg-white border border-[#E2D4B8] rounded-lg px-2.5 py-1.5 text-[13px] text-[#2F3A22] font-mono-nb outline-none focus:border-[#546B41]"

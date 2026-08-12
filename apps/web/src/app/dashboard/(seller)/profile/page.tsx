@@ -46,7 +46,19 @@ function KycPreview({ value, alt }: { value: string; alt: string }) {
 export default function ProfilePage() {
   const router = useRouter();
   const { user, fetchMe } = useAuthStore();
-  const [profileTab, setProfileTab] = useState("Personal Details");
+  /**
+   * The open tab, which the URL can name.
+   *
+   * `?tab=Warehouse` lands straight on the pickup addresses, so a screen that
+   * cannot proceed without one — bulk upload, for instance — can send the
+   * seller to the exact place that fixes it rather than to a page where they
+   * have to go looking.
+   */
+  const [profileTab, setProfileTab] = useState(() => {
+    if (typeof window === "undefined") return "Personal Details";
+    const asked = new URLSearchParams(window.location.search).get("tab");
+    return asked && KNOWN_TABS.includes(asked) ? asked : "Personal Details";
+  });
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [saved, setSaved] = useState(false);
