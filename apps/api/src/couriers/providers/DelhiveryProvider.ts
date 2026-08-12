@@ -198,7 +198,10 @@ export class DelhiveryProvider implements CourierProvider {
         label_url: `${this.baseUrl}/api/p/packing_slip?wbns=${pkg.waybill}`,
       };
     } catch (err: any) {
-      return { success: false, error_message: err.response?.data?.rmk || err.message };
+      console.error('[DELHIVERY] Create shipment failed response data:', JSON.stringify(err.response?.data, null, 2));
+      const errMsg = err.response?.data?.rmk || err.response?.data?.error || err.message;
+      console.error('[DELHIVERY] Create shipment error:', errMsg);
+      return { success: false, error_message: errMsg };
     }
   }
 

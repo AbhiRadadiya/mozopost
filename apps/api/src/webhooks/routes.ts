@@ -257,3 +257,82 @@ webhooksRouter.post(
     res.json({ success: true, message: 'XpressBees Webhook processed' });
   })
 );
+
+/**
+ * Normalization Engine: Shadowfax
+ */
+function normalizeShadowfaxStatus(rawStatus: string): string {
+  const statusMap: Record<string, string> = {
+    'received_from_client_warehouse': 'picked_up',
+    'in_transit': 'in_transit',
+    'pincode_updated': 'in_transit',
+    'assigned_for_delivery': 'out_for_delivery',
+    'ofd': 'out_for_delivery',
+    'delivered': 'delivered',
+    'nc': 'failed', // Not Contactable
+    'na': 'failed', // Not Attempted
+    'cid': 'failed', // Customer Initiated Delay
+    'rts': 'rto_initiated',
+    'rto': 'rto_initiated',
+    'rts_in_process': 'rto_in_transit',
+    'rts_ofd': 'rto_in_transit',
+    'rts_d': 'rto_delivered',
+    'rto_d': 'rto_delivered',
+    'cancelled_by_seller': 'cancelled',
+    'cancelled_by_customer': 'cancelled',
+    'lost': 'exception',
+    'item_misrouted': 'exception'
+  };
+  return statusMap[rawStatus.toLowerCase().trim()] || 'in_transit';
+}
+
+/**
+ * Endpoint for Shadowfax to push real-time tracking updates.
+ * POST /api/v1/webhooks/shadowfax
+ */
+webhooksRouter.post(
+  '/shadowfax',
+  ah(async (req, res) => {
+    // Shadowfax typically posts a JSON payload containing awb_number and status
+    const { awb_number, status, remarks, location } = req.body;
+
+    if (!awb_number || !status) {
+       console.log('[WEBHOOK - SHADOWFAX] Missing awb_number or status in payload');
+       return res.status(200).json({ success: true, message: 'Payload received but missing awb_number/status' });
+    }
+
+    const unifiedStatus = normalizeShadowfaxStatus(status);
+    console.log(`[WEBHOOK - SHADOWFAX] Received status ${status} for AWB ${awb_number}. Mapped to ${unifiedStatus}`);
+
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb_number]);
+    if (!order) {
+       console.log(`[WEBHOOK - SHADOWFAX] No order found for AWB ${awb_number}`);
+       return res.status(200).json({ success: true, message: 'Order not found' });
+    }
+
+    await query(
+      `INSERT INTO tracking_events (order_id, status, location, description, source)
+       VALUES ($1,$2,$3,$4,'webhook')`,
+      [order.id, unifiedStatus, location || '', remarks || status],
+    );
+    await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
+      unifiedStatus, status, order.id,
+    ]);
+
+    // Handle NDR
+    if (unifiedStatus === 'failed') {
+      const lastAttempt = await queryOne<{ count: string }>(
+        `SELECT COUNT(*)::text as count FROM ndr_records WHERE order_id = $1`,
+        [order.id],
+      );
+      const attemptNumber = parseInt(lastAttempt?.count || '0', 10) + 1;
+      await query(
+        `INSERT INTO ndr_records (order_id, attempt_number, ndr_reason) VALUES ($1,$2,$3)`,
+        [order.id, attemptNumber, remarks || 'Delivery Failed'],
+      );
+    }
+
+    res.json({ success: true, message: 'Shadowfax Webhook processed' });
+  })
+);
+

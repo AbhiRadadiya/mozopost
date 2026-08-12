@@ -202,6 +202,7 @@ export class ShadowfaxProvider implements CourierProvider {
       }
       return { success: false, error_message: JSON.stringify(data) };
     } catch (err: any) {
+      console.error('[SHADOWFAX] createShipment failed response data:', JSON.stringify(err.response?.data, null, 2));
       const errMsg = err.response?.data?.message || err.response?.data?.errors || err.message;
       console.error('[SHADOWFAX] createShipment error:', errMsg);
       return { success: false, error_message: typeof errMsg === 'string' ? errMsg : JSON.stringify(errMsg) };

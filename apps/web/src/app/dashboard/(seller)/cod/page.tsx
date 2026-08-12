@@ -40,7 +40,7 @@ const CYCLE_LABEL: Record<string, string> = {
 export default function CodReportsPage() {
   const [stats, setStats] = useState<any>(null);
   const [remittances, setRemittances] = useState<any[]>([]);
-  const [pendingCycleReq, setPendingCycleReq] = useState<any>(null);
+  const [latestCycleReq, setLatestCycleReq] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -73,7 +73,7 @@ export default function CodReportsPage() {
       const { data } = await api.get(`/cod?${qs.toString()}`);
       setStats(data.stats);
       setRemittances(data.remittances);
-      setPendingCycleReq(data.pendingCycleRequest);
+      setLatestCycleReq(data.latestCycleReq);
       setSelectedTxns(new Set());
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -206,7 +206,7 @@ export default function CodReportsPage() {
             {billingMode === "billing" ? "🏦 Billing Mode" : "Wallet Mode"}
           </span>
           <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FAF4E6] border border-[#E2D4B8] text-[11px] font-bold text-[#2F3A22] uppercase tracking-wider">
-            Cycle: {CYCLE_LABEL[paymentCycle] || paymentCycle}
+            Cycle: {CYCLE_LABEL[paymentCycle] || paymentCycle} {stats?.chargePct != null && stats.chargePct !== '0' ? `(${stats.chargePct}% Charge)` : ""}
           </span>
           <button
             onClick={() => {
@@ -252,32 +252,46 @@ export default function CodReportsPage() {
             </button>
           </div>
 
-          {/* Pending request notice */}
-          {pendingCycleReq && (
+          {/* Latest request notice */}
+          {latestCycleReq && latestCycleReq.status === 'pending' && (
             <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-sm">
               <div className="font-bold text-[#B45309] flex items-center gap-1.5">
                 ⏳ Pending Request
               </div>
               <p className="text-xs text-[#78350F] mt-1">
                 You requested to change from{" "}
-                <strong>{pendingCycleReq.current_cycle}</strong> →{" "}
-                <strong>{pendingCycleReq.requested_cycle}</strong>.
-                {pendingCycleReq.reason &&
-                  ` Reason: "${pendingCycleReq.reason}".`}{" "}
-                Submitted on {formatDateShort(pendingCycleReq.created_at)}.
+                <strong>{latestCycleReq.current_cycle}</strong> →{" "}
+                <strong>{latestCycleReq.requested_cycle}</strong>.
+                {latestCycleReq.reason &&
+                  ` Reason: "${latestCycleReq.reason}".`}{" "}
+                Submitted on {formatDateShort(latestCycleReq.created_at)}.
               </p>
             </div>
           )}
 
-          {!pendingCycleReq && (
+          {latestCycleReq && latestCycleReq.status === 'rejected' && (
+            <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm mb-4">
+              <div className="font-bold text-[#991B1B] flex items-center gap-1.5">
+                ❌ Request Rejected
+              </div>
+              <p className="text-xs text-[#7F1D1D] mt-1">
+                Your request to change to{" "}
+                <strong>{latestCycleReq.requested_cycle}</strong> was declined.
+                {latestCycleReq.admin_note &&
+                  ` Reason: "${latestCycleReq.admin_note}".`}{" "}
+              </p>
+            </div>
+          )}
+
+          {(!latestCycleReq || latestCycleReq.status !== 'pending') && (
             <>
               {reqSuccess && (
-                <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-bold text-[#065F46]">
+                <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-bold text-[#065F46] mb-4">
                   ✓ Request submitted! Admin will review shortly.
                 </div>
               )}
               {reqError && (
-                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-bold text-[#991B1B]">
+                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-bold text-[#991B1B] mb-4">
                   {reqError}
                 </div>
               )}

@@ -20,12 +20,16 @@ codRouter.get(
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
 
-    const sellerRow = await queryOne<{ payment_cycle: string; billing_mode: string }>(
-      `SELECT payment_cycle, billing_mode FROM sellers WHERE id = $1`,
+    const sellerRow = await queryOne<{ payment_cycle: string; billing_mode: string; charge_pct: string }>(
+      `SELECT s.payment_cycle, s.billing_mode, pc.charge_pct 
+       FROM sellers s
+       LEFT JOIN payment_cycles pc ON pc.name = s.payment_cycle
+       WHERE s.id = $1`,
       [sellerId]
     );
     const paymentCycle = sellerRow?.payment_cycle || 'D2';
     const billingMode  = sellerRow?.billing_mode  || 'wallet';
+    const chargePct    = sellerRow?.charge_pct    || '0';
 
     // Get stats
     const statsRow = await queryOne<any>(
@@ -39,11 +43,11 @@ codRouter.get(
       [sellerId, paymentCycle]
     );
 
-    // Latest pending cycle-change request (if any)
-    const pendingCycleReq = await queryOne<any>(
+    // Latest pending or rejected cycle-change request (if any)
+    const latestCycleReq = await queryOne<any>(
       `SELECT id, current_cycle, requested_cycle, reason, status, admin_note, created_at
        FROM cod_cycle_change_requests
-       WHERE seller_id = $1 AND status = 'pending'
+       WHERE seller_id = $1 AND status IN ('pending', 'rejected')
        ORDER BY created_at DESC LIMIT 1`,
       [sellerId]
     );
@@ -73,8 +77,9 @@ codRouter.get(
         cyclePending: statsRow.cycle_pending,
         paymentCycle,
         billingMode,
+        chargePct,
       },
-      pendingCycleRequest: pendingCycleReq || null,
+      latestCycleReq: latestCycleReq || null,
       remittances: historyRows,
     });
   })
@@ -302,7 +307,7 @@ adminCodRouter.patch(
           `INSERT INTO notifications (user_id, title, body, type)
            SELECT u.id,
                   'Cycle Change Request Declined',
-                  'Your request to change COD cycle to ' || $2 || ' was declined.' || CASE WHEN $3 IS NOT NULL THEN ' Reason: ' || $3 ELSE '' END,
+                  'Your request to change COD cycle to ' || $2 || ' was declined.' || CASE WHEN $3::text IS NOT NULL THEN ' Reason: ' || $3::text ELSE '' END,
                   'cod_cycle_rejected'
            FROM sellers s JOIN users u ON u.id = s.user_id
            WHERE s.id = $1`,

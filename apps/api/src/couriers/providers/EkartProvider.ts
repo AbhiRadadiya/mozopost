@@ -59,6 +59,7 @@ export class EkartProvider implements CourierProvider {
 
   private token: string | null = null;
   private tokenExpiry = 0;
+  private registeredWarehouses = new Set<string>();
 
   constructor() {
     const c = env.COURIERS.ekart as any;
@@ -114,6 +115,44 @@ export class EkartProvider implements CourierProvider {
     }
   }
 
+  async registerWarehouse(warehouseId: string, address: Address, sellerName: string): Promise<boolean> {
+    try {
+      const alias = warehouseId.replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 50) || `WH_${address.pincode}`;
+      
+      if (this.registeredWarehouses.has(alias)) {
+        return true;
+      }
+
+      const payload = {
+        alias,
+        phone: Number(String(address.phone).replace(/\D/g, '').slice(-10)) || 9999999999,
+        address_line1: address.address_line1.substring(0, 100),
+        address_line2: (address.address_line2 || '').substring(0, 100) || undefined,
+        pincode: Number(address.pincode),
+        city: address.city || 'Unknown',
+        state: address.state || 'Unknown',
+        country: address.country || 'India'
+      };
+
+      await this.authed('post', '/api/v2/address', { body: payload });
+      console.log(`[EKART] Registered warehouse with alias: ${alias}`);
+      this.registeredWarehouses.add(alias);
+      return true;
+    } catch (err: any) {
+      const msg = err.response?.data?.message || err.message;
+      const desc = err.response?.data?.description || '';
+      
+      if (msg === 'SWIFT_MALFORMED_INPUT_EXCEPTION' && desc.includes('already used by the user')) {
+        const alias = warehouseId.replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 50) || `WH_${address.pincode}`;
+        this.registeredWarehouses.add(alias);
+        return true;
+      }
+      
+      console.error('[EKART] Pre-register location failed:', err.response?.data || err.message);
+      return false;
+    }
+  }
+
   async checkServiceability(req: ServiceabilityRequest): Promise<ServiceabilityResponse> {
     try {
       const data = await this.authed('get', `/api/v2/serviceability/${req.delivery_pincode}`);
@@ -132,7 +171,7 @@ export class EkartProvider implements CourierProvider {
       const isCod = order.payment_mode === 'COD';
       const isReverse = (order as any).is_reverse === true;
 
-      const loc = (a: Address, type = 'Work') => ({
+      const loc = (a: Address, type = 'Office') => ({
         location_type: type,
         address: a.address_line1 + (a.address_line2 ? `, ${a.address_line2}` : ''),
         city: a.city,
@@ -149,36 +188,43 @@ export class EkartProvider implements CourierProvider {
       const sellerAddr = isReverse ? order.delivery_address : order.pickup_address;
       const consigneeAddr = isReverse ? order.pickup_address : order.delivery_address;
 
+      const pickupAlias = sellerAddr.name 
+        ? sellerAddr.name.replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 50) 
+        : `WH_${sellerAddr.pincode}`;
+      
+      await this.registerWarehouse(pickupAlias, sellerAddr, sellerAddr.name).catch((e) => 
+        console.error('[EKART] Pre-register warehouse failed, proceeding anyway', e)
+      );
+
       const body: any = {
         seller_name: sellerAddr.name,
         seller_address: sellerAddr.address_line1,
-        seller_gst_tin: (order as any).seller_gst_tin || '',
         consignee_gst_amount: 0,
         order_number: order.order_id,
         invoice_number: (order as any).invoice_number || `INV-${order.order_id}`,
         invoice_date: (order as any).invoice_date || new Date().toISOString().slice(0, 10),
         consignee_name: consigneeAddr.name,
-        consignee_alternate_phone: consigneeAddr.phone,
         products_desc: (order.items || []).map((i) => i.name).join(', ').slice(0, 200) || 'Order',
         payment_mode: isReverse ? 'Pickup' : isCod ? 'COD' : 'Prepaid',
         category_of_goods: (order as any).category_of_goods || 'General',
-        hsn_code: (order.items?.[0] as any)?.hsn_code || '',
         total_amount: order.total_value,
         tax_value: taxValue,
         taxable_amount: taxable,
         commodity_value: String(taxable),
         cod_amount: isCod ? order.cod_amount : 0,
         quantity: order.items?.length || 1,
-        weight: order.dimensions.weight,
-        length: order.dimensions.length,
-        height: order.dimensions.height,
-        width: order.dimensions.width,
-        return_reason: isReverse ? (order as any).return_reason || 'Customer return' : '',
+        weight: order.dimensions.weight || 500,
+        length: order.dimensions.length || 10,
+        height: order.dimensions.height || 10,
+        width: order.dimensions.width || 10,
         drop_location: loc(order.delivery_address, 'Home'),
-        pickup_location: loc(order.pickup_address, 'Work'),
-        return_location: loc(order.pickup_address, 'Work'),
-        items: order.items?.map((i) => ({ name: i.name, sku: i.sku, quantity: i.quantity, price: i.price })) || [],
+        pickup_location: { ...loc(order.pickup_address, 'Office'), name: pickupAlias },
+        return_location: { ...loc(order.pickup_address, 'Office'), name: pickupAlias }
       };
+
+      if ((order as any).seller_gst_tin) body.seller_gst_tin = (order as any).seller_gst_tin;
+      if ((order.items?.[0] as any)?.hsn_code) body.hsn_code = (order.items?.[0] as any).hsn_code;
+      if (isReverse) body.return_reason = (order as any).return_reason || 'Customer return';
 
       const data = await this.authed('put', '/api/v1/package/create', { body });
 
@@ -193,6 +239,7 @@ export class EkartProvider implements CourierProvider {
       }
       return { success: false, error_message: data?.message || data?.description || 'Ekart booking failed' };
     } catch (err: any) {
+      console.error('[EKART] Create shipment failed response data:', JSON.stringify(err.response?.data, null, 2));
       const msg = err.response?.data?.message || err.response?.data?.description || err.message;
       console.error('[EKART] Create shipment failed:', msg);
       return { success: false, error_message: msg };
