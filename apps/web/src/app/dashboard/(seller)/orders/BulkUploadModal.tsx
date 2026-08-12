@@ -76,6 +76,22 @@ export function BulkUploadModal({
     reader.readAsArrayBuffer(file);
   }
 
+  /**
+   * One line of the order's contents, read from whichever column the file uses.
+   *
+   * Shopify exports name it "Lineitem name"; our own template asks for "Product
+   * Name". Without this the product never reached the database at all, so every
+   * shipping label printed "Product" in place of what was actually in the box.
+   */
+  function lineItemLabel(row: any): string {
+    const name = String(
+      row["Lineitem name"] ?? row["Product Name"] ?? row["Item Name"] ?? row["Product"] ?? "",
+    ).trim();
+    if (!name) return "";
+    const qty = parseInt(String(row["Lineitem quantity"] ?? row["Quantity"] ?? row["Qty"] ?? ""), 10);
+    return qty > 1 ? `${name} x${qty}` : name;
+  }
+
   function processShopifyData(data: any[]) {
     const grouped = new Map();
     // Group by Name (Order ID) to handle multiple line items
@@ -83,12 +99,15 @@ export function BulkUploadModal({
       const name = r["Name"] || r["Order ID"] || r["order_reference"];
       if (!name) return;
       if (!grouped.has(name)) {
-        grouped.set(name, { ...r });
+        grouped.set(name, { ...r, __items: [lineItemLabel(r)].filter(Boolean) });
       } else {
         const existing = grouped.get(name);
         const w1 = parseFloat(existing["Weight"] || existing["weight"] || 0);
         const w2 = parseFloat(r["Weight"] || r["weight"] || 0);
         existing["Weight"] = w1 + w2;
+        // Every line of a multi-row Shopify order, not just the first.
+        const line = lineItemLabel(r);
+        if (line) existing.__items.push(line);
       }
     });
 
@@ -139,7 +158,18 @@ export function BulkUploadModal({
         },
         package: {
           weight: weight,
-        }
+        },
+        /**
+         * What is in the box, which the API records as the order's item
+         * description — the field every label template prints.
+         *
+         * Sent here rather than as structured `items` on purpose: the API
+         * recomputes the declared value from item unit prices, and our template
+         * has no price column, so an order uploaded with product names would
+         * declare a value of zero. This carries the names without touching a
+         * single money field.
+         */
+        notes: (row.__items ?? []).join(", ").substring(0, 500) || undefined,
       };
 
       const errors = [];
@@ -202,6 +232,8 @@ export function BulkUploadModal({
         "Shipping Province": "Karnataka",
         "Shipping Zip": "560001",
         "Financial Status": "pending",
+        "Product Name": "Cold-Pressed Coconut Oil 500ml",
+        "Quantity": "2",
         "Total": "650.00",
         "Weight": "0.5"
       }

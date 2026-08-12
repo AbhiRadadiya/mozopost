@@ -45,15 +45,12 @@ const OWNERSHIP_SOURCES: { sql: string; label: string }[] = [
     sql: `SELECT id AS seller_id FROM sellers WHERE aadhaar_back_url = $1`,
   },
   { label: 'PAN card', sql: `SELECT id AS seller_id FROM sellers WHERE pan_front_url = $1` },
-  {
-    label: 'Label badge',
-    // `badge_urls` is the list of up to four; the two single columns are the
-    // older shape kept in step with it.
-    sql: `SELECT seller_id FROM label_settings
-           WHERE label_image_url = $1
-              OR logo_url = $1
-              OR (jsonb_typeof(badge_urls) = 'array' AND badge_urls @> to_jsonb($1::text))`,
-  },
+  /**
+   * Label badges are no longer uploaded files — the templates draw them as
+   * vectors — so `label_settings` holds no paths and has no entry here. Leaving
+   * the old query in place would have broken every file read the moment those
+   * columns were dropped, since one failing source aborts the whole lookup.
+   */
   { label: 'Ticket attachment', sql: `SELECT seller_id FROM tickets WHERE attachment_url = $1` },
   {
     label: 'Weight dispute proof',
