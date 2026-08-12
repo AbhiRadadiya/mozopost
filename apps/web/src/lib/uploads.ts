@@ -24,17 +24,16 @@ export const UPLOAD_ACCEPT = [...ALLOWED_MIME_TYPES, ".jpg", ".jpeg", ".png"].jo
 export const ALLOWED_UPLOAD_LABEL = "JPG, JPEG or PNG";
 
 /**
- * Size ceilings differ by what the file is for.
+ * What an upload is for.
  *
- * A badge prints a few millimetres wide on a shipping label, so 200 KB is
- * already generous. A document is a photograph of an ID card an admin has to
- * read, so it needs the room.
+ * Only one kind now: photographs of documents an admin has to read. Label
+ * badges used to be the second — the templates draw them as vectors now, so
+ * nothing uploads one.
  */
-export type UploadPurpose = "document" | "badge";
+export type UploadPurpose = "document";
 
 export const UPLOAD_LIMITS: Record<UploadPurpose, { bytes: number; label: string }> = {
   document: { bytes: 2 * 1024 * 1024, label: "2MB" },
-  badge: { bytes: 200 * 1024, label: "200KB" },
 };
 
 const sizeText = (bytes: number): string =>

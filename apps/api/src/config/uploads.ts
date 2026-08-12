@@ -28,19 +28,17 @@ export const ALLOWED_UPLOAD_TYPES: Record<string, string> = {
 export const ALLOWED_UPLOAD_LABEL = 'JPG, JPEG or PNG';
 
 /**
- * Size ceilings differ by what the file is for.
+ * What an upload is for.
  *
- * A badge is printed a few millimetres wide on a shipping label, so 200 KB is
- * already generous; letting a 2 MB one through would only slow every label
- * render for no visible gain. A document is a photograph of an ID card that an
- * admin has to read, so it needs the room.
+ * Only one kind now: photographs of documents an admin has to read, which is
+ * why the ceiling is generous. Label badges used to be the second — they are
+ * drawn as vectors by the templates now, so nothing uploads one.
  */
-export const UPLOAD_PURPOSES = ['document', 'badge'] as const;
+export const UPLOAD_PURPOSES = ['document'] as const;
 export type UploadPurpose = (typeof UPLOAD_PURPOSES)[number];
 
 export const UPLOAD_LIMITS: Record<UploadPurpose, { bytes: number; label: string }> = {
   document: { bytes: 2 * 1024 * 1024, label: '2MB' },
-  badge: { bytes: 200 * 1024, label: '200KB' },
 };
 
 export const DEFAULT_UPLOAD_PURPOSE: UploadPurpose = 'document';
@@ -55,10 +53,10 @@ export function limitFor(purpose: unknown): { bytes: number; label: string } {
 /**
  * The folder a purpose files into, under `sellers/<sellerId>/`.
  *
- * Separate from the size limit on purpose: two purposes could share a ceiling
- * and still belong in different folders, and an unknown purpose should land
+ * Kept separate from the size limit: two purposes could share a ceiling and
+ * still belong in different folders, and an unknown purpose should land
  * somewhere sensible rather than at the seller's root.
  */
-export function folderFor(purpose: unknown): string {
-  return purpose === 'badge' ? 'badges' : 'documents';
+export function folderFor(_purpose: unknown): string {
+  return 'documents';
 }
