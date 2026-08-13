@@ -86,7 +86,17 @@ const floorOf = (slab: SlabDraft, field: RateField): number =>
 export function isBelowFloor(slab: SlabDraft, field: RateField): boolean {
   const raw = slab[field].trim();
   if (raw === "") return true;
-  return num(raw) < floorOf(slab, field);
+  const value = num(raw);
+  /**
+   * The additional rate is never allowed to be zero, floor or no floor.
+   *
+   * It prices every half kilogram above the heaviest slab, so a zero carries
+   * the overweight portion for free — and the floor cannot be relied on to
+   * catch it, because a courier with no base rate configured has a floor of
+   * zero itself.
+   */
+  if (field === "addlRate" && !(value > 0)) return true;
+  return value < floorOf(slab, field);
 }
 
 /**

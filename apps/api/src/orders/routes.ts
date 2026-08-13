@@ -105,6 +105,24 @@ ordersRouter.get(
   })
 );
 
+/**
+ * Refuses a pickup warehouse that belongs to somebody else.
+ *
+ * `warehouse_id` arrives from the client as a bare UUID, and nothing tied it
+ * back to the caller: a seller could quote another seller's warehouse and have
+ * that address printed on their labels as the return address — and the courier
+ * sent there to collect. Checked against the caller's own rows, so an id that
+ * is not theirs reads as "not found" rather than confirming it exists.
+ */
+async function assertOwnWarehouse(sellerId: string, warehouseId?: string | null): Promise<void> {
+  if (!warehouseId) return;
+  const own = await queryOne<{ id: string }>(
+    `SELECT id FROM warehouses WHERE id = $1 AND seller_id = $2`,
+    [warehouseId, sellerId],
+  );
+  if (!own) throw new ApiError(400, 'Pickup warehouse not found');
+}
+
 ordersRouter.post(
   '/fraud-check',
   ah(async (req: AuthedRequest, res) => {
@@ -130,6 +148,7 @@ ordersRouter.post(
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
     const dto = createOrderSchema.parse(req.body);
+    await assertOwnWarehouse(sellerId, dto.warehouse_id);
 
     const lengthCm = dto.package.length;
     const widthCm = dto.package.width;
@@ -232,6 +251,34 @@ ordersRouter.post(
   }),
 );
 
+/**
+ * Which of these references the seller has already used.
+ *
+ * Asked before an upload so the screen can warn rather than silently create a
+ * second copy of every order in a re-uploaded export. Read-only, and scoped to
+ * the caller's own orders — it cannot be used to probe another seller's.
+ */
+ordersRouter.post(
+  '/bulk-upload/duplicates',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const { references } = z
+      .object({ references: z.array(z.string()).max(500) })
+      .parse(req.body);
+
+    const rows = references.length
+      ? await query<{ seller_order_id: string }>(
+          `SELECT DISTINCT seller_order_id FROM orders
+            WHERE seller_id = $1 AND seller_order_id = ANY($2::text[])`,
+          [sellerId, references],
+        )
+      : [];
+
+    res.json({ duplicates: rows.map((r) => r.seller_order_id) });
+  }),
+);
+
 ordersRouter.post(
   '/bulk-upload',
   requireRole('seller'),
@@ -247,7 +294,10 @@ ordersRouter.post(
         warehouse_id: z.string().uuid().optional(),
         customer: z.object({
           name: z.string().min(2),
-          phone: z.string().min(10),
+          // The same rules the single-order form enforces. Length alone let
+          // "0000000000" and a six-letter pincode through, and an order the
+          // courier cannot deliver is worse than one that never uploaded.
+          phone: z.string().regex(/^[6-9]\d{9}$/, 'Invalid Indian Mobile Number'),
           email: z.string().email().optional().or(z.literal('')),
         }),
         shipping_address: z.object({
@@ -255,33 +305,119 @@ ordersRouter.post(
           address_line_2: z.string().optional(),
           city: z.string().min(2),
           state: z.string().min(2),
-          postal_code: z.string().length(6),
+          postal_code: z.string().regex(/^\d{6}$/, 'Pincode must be exactly 6 digits'),
         }),
         package: z.object({
           weight: z.number().positive(),
-        })
-      })).max(500)
+          // Optional, but when the file carries them the billed weight is the
+          // greater of dead and volumetric — the same sum the single-order path
+          // does. Without it a large light parcel was billed as if it were small.
+          length: z.number().positive().optional(),
+          width: z.number().positive().optional(),
+          height: z.number().positive().optional(),
+        }),
+        items: z.array(z.object({
+          name: z.string().min(1),
+          quantity: z.number().int().positive(),
+        })).max(50).optional(),
+        /**
+         * What is in the box, and how many units.
+         *
+         * Both are recorded on the order because every shipping label prints
+         * them. Without these the uploader could send a product name and a
+         * quantity and neither would survive: unknown keys are stripped here,
+         * so the column stayed null and the label printed "Product x1" for
+         * every parcel a seller ever imported.
+         */
+        notes: z.string().max(500).optional(),
+        num_pieces: z.number().int().positive().max(999).optional(),
+      })).max(500),
+      /**
+       * What to do when a reference is already on an order, or repeats inside
+       * the file itself.
+       *
+       * `skip` keeps the first and reports the rest, which is what a seller
+       * re-uploading the same export almost always wants. `allow` inserts them
+       * anyway, for the seller who genuinely reuses a reference. There is no
+       * silent default that guesses — the screen asks first.
+       */
+      on_duplicate: z.enum(['skip', 'allow']).default('skip'),
     });
 
-    const { orders } = bulkOrderSchema.parse(req.body);
+    const { orders, on_duplicate } = bulkOrderSchema.parse(req.body);
+
+    // Checked once for the whole batch rather than per row: a file uploaded
+    // from one screen carries one warehouse, and 500 identical lookups would
+    // be 500 round trips to prove the same thing.
+    for (const id of new Set(orders.map((o) => o.warehouse_id).filter(Boolean))) {
+      await assertOwnWarehouse(sellerId, id as string);
+    }
+
+    /**
+     * Which references the seller already has an order under.
+     *
+     * Asked once for the whole batch. Re-uploading the same export is the most
+     * common way a seller ends up shipping a parcel twice, and nothing stopped
+     * it: `seller_order_id` carries no unique index, so the second upload
+     * silently produced a second set of orders.
+     */
+    const references = orders.map((o) => o.order_reference).filter(Boolean) as string[];
+    const existingRows = references.length
+      ? await query<{ seller_order_id: string }>(
+          `SELECT DISTINCT seller_order_id FROM orders
+            WHERE seller_id = $1 AND seller_order_id = ANY($2::text[])`,
+          [sellerId, references],
+        )
+      : [];
+    const alreadyOnFile = new Set(existingRows.map((r) => r.seller_order_id));
 
     const results: any[] = [];
     let successCount = 0;
+    let skippedCount = 0;
+    // References used earlier in this same batch, so a file that repeats a
+    // reference internally is caught alongside one that clashes with the past.
+    const seenInBatch = new Set<string>();
 
     for (let i = 0; i < orders.length; i++) {
       const dto = orders[i];
+      const reference = dto.order_reference || null;
+      const isDuplicate = !!reference && (alreadyOnFile.has(reference) || seenInBatch.has(reference));
+      if (reference) seenInBatch.add(reference);
+
+      if (isDuplicate && on_duplicate === 'skip') {
+        skippedCount++;
+        results.push({ index: i, success: false, duplicate: true, error: 'Duplicate order ID — already uploaded' });
+        continue;
+      }
+
       try {
         const deadWeightKg = dto.package.weight;
-        const billedWeight = deadWeightKg; // simplification for bulk upload missing dimensions
+        const { length, width, height } = dto.package;
+        const volumetric = length && width && height ? (length * width * height) / 5000 : 0;
+        const billedWeight = Math.max(deadWeightKg, volumetric);
+
+        // Recorded, not blocking — the same contract the single-order path has.
+        // Bulk upload used to store a flat zero, which made it a way to put an
+        // order on the system without the fraud engine ever seeing it.
+        const fraud = await runFraudCheck({
+          sellerId,
+          mobile: dto.customer.phone,
+          address: `${dto.shipping_address.address_line_1} ${dto.shipping_address.address_line_2 || ''}`,
+          city: dto.shipping_address.city,
+          state: dto.shipping_address.state,
+          pincode: dto.shipping_address.postal_code,
+          paymentMode: dto.payment_mode,
+          codAmount: dto.cod_amount,
+        });
 
         await withTransaction(async (client) => {
-          await client.query(
+          const inserted = await client.query<{ id: string }>(
             `INSERT INTO orders (
               seller_id, seller_order_id, status, payment_mode,
               consignee_name, consignee_phone, consignee_email,
               consignee_address1, consignee_address2, consignee_city, consignee_state, consignee_pincode,
               warehouse_id, dead_weight_kg, billed_weight_kg,
-              declared_value, num_pieces,
+              declared_value, num_pieces, item_description,
               courier_id, auto_allocated, base_freight, cod_charge, margin_applied, total_freight, cod_amount,
               fraud_score, fraud_flags
             ) VALUES (
@@ -289,18 +425,31 @@ ordersRouter.post(
               $4,$5,$6,
               $7,$8,$9,$10,$11,
               $12,$13,$14,
-              $15,$16,
-              null,false,0,0,0,0,$17,
-              0,'[]'
-            )`,
+              $15,$16,$17,
+              null,false,0,0,0,0,$18,
+              $19,$20
+            ) RETURNING id`,
             [
               sellerId, dto.order_reference || null, dto.payment_mode,
               dto.customer.name, dto.customer.phone, dto.customer.email || null,
               dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
               dto.warehouse_id || null, deadWeightKg, billedWeight,
-              dto.declared_value, 1, dto.cod_amount
+              dto.declared_value, dto.num_pieces ?? 1, dto.notes || null, dto.cod_amount,
+              fraud.score, JSON.stringify(fraud.flags)
             ]
           );
+
+          // Line items, when the file carried them. Prices are not in the
+          // upload, so the declared value stays what the seller stated rather
+          // than being recomputed from zeroes.
+          if (dto.items?.length) {
+            for (const item of dto.items) {
+              await client.query(
+                `INSERT INTO order_items (order_id, name, quantity, unit_price) VALUES ($1,$2,$3,0)`,
+                [inserted.rows[0].id, item.name.substring(0, 500), item.quantity],
+              );
+            }
+          }
         });
         successCount++;
         results.push({ index: i, success: true });
@@ -309,7 +458,15 @@ ordersRouter.post(
       }
     }
 
-    res.status(201).json({ message: `Successfully uploaded ${successCount} out of ${orders.length} orders`, results });
+    const failedCount = orders.length - successCount - skippedCount;
+    res.status(201).json({
+      message: `Uploaded ${successCount} of ${orders.length} orders`,
+      uploaded: successCount,
+      skipped: skippedCount,
+      failed: failedCount,
+      total: orders.length,
+      results,
+    });
   })
 );
 
@@ -564,6 +721,7 @@ ordersRouter.put(
     }
 
     const dto = createOrderSchema.parse(req.body);
+    await assertOwnWarehouse(sellerId, dto.warehouse_id);
 
     const lengthCm = dto.package.length;
     const widthCm = dto.package.width;

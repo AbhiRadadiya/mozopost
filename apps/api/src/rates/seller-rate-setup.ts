@@ -99,6 +99,20 @@ sellerRateSetupRouter.get(
 
 const money = z.coerce.number().min(0).max(1_000_000);
 
+/**
+ * The per-block charge above the heaviest slab.
+ *
+ * Required and greater than zero. Anything heavier than every configured slab
+ * is priced as that slab plus this rate for each additional half kilogram, so a
+ * zero here hands the overweight portion away for free — a 5.4 kg parcel billed
+ * at the 2.5 kg price, on every shipment, with nothing in any report to show
+ * for it.
+ */
+const additionalRate = z.coerce
+  .number({ required_error: 'Additional rate is required' })
+  .positive('Additional rate must be greater than 0 — it prices anything above the heaviest slab')
+  .max(1_000_000);
+
 const saveSchema = z.object({
   couriers: z
     .array(
@@ -111,7 +125,7 @@ const saveSchema = z.object({
             z.object({
               weightSlabKg: z.coerce.number().positive().max(1000),
               fwdRate: money,
-              addlRate: money.default(0),
+              addlRate: additionalRate,
             }),
           )
           .min(1, 'Each enabled courier needs at least one weight slab'),
