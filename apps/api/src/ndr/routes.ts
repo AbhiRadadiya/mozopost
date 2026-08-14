@@ -148,6 +148,21 @@ ndrRouter.post(
     const ndr = await queryOne<any>(`SELECT * FROM ndr_records WHERE order_id = $1 AND resolved_at IS NULL ORDER BY ndr_at DESC LIMIT 1`, [order.id]);
     if (!ndr) throw new ApiError(404, 'No pending NDR for this order');
 
+    // Make API call to courier if it's a direct logistics action
+    if ((action === 'reattempt' || action === 'rto') && order.awb_number) {
+      const courierConfig = await queryOne<any>(`SELECT * FROM courier_configs WHERE id = $1`, [order.courier_id]);
+      if (courierConfig) {
+        const provider = CourierFactory.getProvider(courierConfig);
+        if (provider.actionNdr) {
+          const apiAction = action === 'reattempt' ? 'REATTEMPT' : 'RTO';
+          const success = await provider.actionNdr(order.awb_number, apiAction);
+          if (!success) {
+            throw new ApiError(500, 'Logistics partner API rejected the action');
+          }
+        }
+      }
+    }
+
     await query(`UPDATE ndr_records SET action_taken = $1, action_at = NOW(), resolved_at = NOW() WHERE id = $2`, [action, ndr.id]);
 
     if (action === 'rto') {
@@ -158,7 +173,7 @@ ndrRouter.post(
       await query(`UPDATE orders SET status = 'unprocessed' WHERE id = $1`, [order.id]);
     }
 
-    res.json({ message: `NDR action '${action}' recorded` });
+    res.json({ message: `NDR action '${action}' recorded and sent to courier.` });
   }),
 );
 

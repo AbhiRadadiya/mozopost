@@ -698,6 +698,7 @@ export default function OrdersPage() {
   const [searchMode, setSearchMode] = useState('order_id');
   const [filters, setFilters] = useState<FilterState>({ startDate: '', endDate: '', courierId: '', paymentMode: '' });
   const [page, setPage]         = useState(1);
+  const [limit, setLimit]       = useState(50);
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -771,12 +772,12 @@ export default function OrdersPage() {
     api.get('/couriers').then(r => setCouriers(r.data.couriers?.filter((c: Courier) => c.is_enabled !== false) || []));
   }, []);
 
-  useEffect(() => { load(); }, [status, page]);
+  useEffect(() => { load(); }, [status, page, limit, filters.courierId, filters.paymentMode]);
 
   async function load() {
     setLoading(true); setError('');
     try {
-      const params: any = { limit: 20, page };
+      const params: any = { limit, page };
       
       if (status === 'unprocessed') params.status = 'unprocessed,failed';
       else if (status === 'in_transit') params.status = 'picked,in_transit';
@@ -1006,6 +1007,36 @@ export default function OrdersPage() {
             <option value="user_name">Customer Name</option>
             <option value="user_phone">Customer Phone</option>
           </select>
+          
+          {status !== 'unprocessed' && (
+            <select
+              value={filters.courierId}
+              onChange={(e) => {
+                setPage(1);
+                setFilters(prev => ({ ...prev, courierId: e.target.value }));
+              }}
+              className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2.5 text-xs font-semibold text-[#6B7556] shadow-sm cursor-pointer outline-none focus:border-[#546B41] max-w-[140px]"
+            >
+              <option value="">All Couriers</option>
+              {couriers.map((c: any) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          )}
+
+          <select
+            value={filters.paymentMode}
+            onChange={(e) => {
+              setPage(1);
+              setFilters(prev => ({ ...prev, paymentMode: e.target.value }));
+            }}
+            className="bg-white border border-[#E2D4B8] rounded-lg px-3.5 py-2.5 text-xs font-semibold text-[#6B7556] shadow-sm cursor-pointer outline-none focus:border-[#546B41]"
+          >
+            <option value="">All Payment Modes</option>
+            <option value="prepaid">Prepaid</option>
+            <option value="cod">COD</option>
+          </select>
+
           <div className="flex-1 max-w-xs relative">
             <input
               value={search}
@@ -1027,8 +1058,7 @@ export default function OrdersPage() {
               filters={filters} 
               setFilters={setFilters} 
               onApply={() => { setPage(1); load(); }} 
-              showPaymentMode 
-              hideCourier={status === 'unprocessed'}
+              hideCourier={true}
             />
           </div>
         </div>
@@ -1253,11 +1283,29 @@ export default function OrdersPage() {
           </TableContainer>
 
           {/* Pagination */}
-          {meta && meta.totalPages > 1 && (
+          {meta && meta.total > 0 && (
             <div className="flex items-center justify-between px-5 py-3.5 border-t border-[#EADFC8] bg-[#FFF8EC]">
-              <span className="text-xs text-[#8A9270]">
-                Page {meta.page} of {meta.totalPages} · {meta.total} total orders
-              </span>
+              <div className="flex items-center gap-4">
+                <span className="text-xs text-[#8A9270]">
+                  Page {meta.page} of {meta.totalPages} · {meta.total} total orders
+                </span>
+                <div className="flex items-center gap-2 text-xs text-[#2F3A22]">
+                  <span>View:</span>
+                  <select
+                    value={limit}
+                    onChange={(e) => {
+                      setLimit(Number(e.target.value));
+                      setPage(1); // Reset to first page on limit change
+                    }}
+                    className="border border-[#E2D4B8] rounded px-2 py-1 bg-white text-xs outline-none focus:border-[#546B41] cursor-pointer"
+                  >
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                    <option value={500}>500</option>
+                  </select>
+                </div>
+              </div>
+              
               <div className="flex items-center gap-2">
                 <button
                   disabled={page === 1}
@@ -1267,7 +1315,7 @@ export default function OrdersPage() {
                   ← Prev
                 </button>
                 <button
-                  disabled={page === meta.totalPages}
+                  disabled={page >= meta.totalPages}
                   onClick={() => setPage((p) => p + 1)}
                   className="px-4 py-1.5 text-xs font-semibold rounded-lg border border-[#E2D4B8] bg-white text-[#2F3A22] hover:bg-[#EDF0E4] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >

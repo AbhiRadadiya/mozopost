@@ -41,7 +41,7 @@ export function FilterPopover({ couriers, filters, setFilters, onApply, showPaym
 
   // Format date range for display
   const displayDate = () => {
-    if (!filters.startDate && !filters.endDate) return 'All Dates';
+    if (!filters.startDate && !filters.endDate) return 'Dates';
     if (filters.startDate && filters.endDate) return `${filters.startDate} - ${filters.endDate}`;
     if (filters.startDate) return `From ${filters.startDate}`;
     return `Until ${filters.endDate}`;

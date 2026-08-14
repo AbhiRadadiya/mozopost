@@ -8,6 +8,7 @@ import { runFraudCheck } from '../fraud/engine';
 import { getAdapter } from '../couriers/adapter';
 import { pushFulfillmentToShopify } from '../shopify-app/fulfillment';
 import { CourierFactory } from '../couriers/core/CourierFactory';
+import { enqueueJob } from '../queue/bulk-upload-queue';
 
 import { processBulkBook } from './services';
 // Used only by the seller-initiated cancel paths below. Courier-side outcomes
@@ -279,195 +280,164 @@ ordersRouter.post(
   }),
 );
 
+/**
+ * Zod schema shared between the queue endpoint and the duplicates endpoint.
+ *
+ * Limit raised to 5,000 — the background worker processes them one at a time
+ * so a large upload no longer stalls the server. Validation still happens
+ * synchronously and instantly rejects the whole file if any row is malformed,
+ * before the job is even enqueued.
+ */
+const bulkOrderSchema = z.object({
+  orders: z.array(z.object({
+    order_reference: z.string().optional(),
+    payment_mode: ZPaymentMode,
+    cod_amount: z.number().min(0),
+    declared_value: z.number().min(0),
+    warehouse_id: z.string().uuid().optional(),
+    customer: z.object({
+      name: z.string().min(2),
+      // The same rules the single-order form enforces. Length alone let
+      // "0000000000" and a six-letter pincode through, and an order the
+      // courier cannot deliver is worse than one that never uploaded.
+      phone: z.string().regex(/^[6-9]\d{9}$/, 'Invalid Indian Mobile Number'),
+      email: z.string().email().optional().or(z.literal('')),
+    }),
+    shipping_address: z.object({
+      address_line_1: z.string().min(5),
+      address_line_2: z.string().optional(),
+      city: z.string().min(2),
+      state: z.string().min(2),
+      postal_code: z.string().regex(/^\d{6}$/, 'Pincode must be exactly 6 digits'),
+    }),
+    package: z.object({
+      weight: z.number().positive(),
+      // Optional, but when the file carries them the billed weight is the
+      // greater of dead and volumetric — the same sum the single-order path
+      // does. Without it a large light parcel was billed as if it were small.
+      length: z.number().positive().optional(),
+      width: z.number().positive().optional(),
+      height: z.number().positive().optional(),
+    }),
+    items: z.array(z.object({
+      name: z.string().min(1),
+      quantity: z.number().int().positive(),
+    })).max(50).optional(),
+    /**
+     * What is in the box, and how many units.
+     *
+     * Both are recorded on the order because every shipping label prints
+     * them. Without these the uploader could send a product name and a
+     * quantity and neither would survive: unknown keys are stripped here,
+     * so the column stayed null and the label printed "Product x1" for
+     * every parcel a seller ever imported.
+     */
+    notes: z.string().max(500).optional(),
+    num_pieces: z.number().int().positive().max(999).optional(),
+  })).min(1, 'At least one order is required').max(5000, 'Maximum 5,000 orders per upload'),
+  /**
+   * What to do when a reference is already on an order, or repeats inside
+   * the file itself.
+   *
+   * `skip` keeps the first and reports the rest, which is what a seller
+   * re-uploading the same export almost always wants. `allow` inserts them
+   * anyway, for the seller who genuinely reuses a reference. There is no
+   * silent default that guesses — the screen asks first.
+   */
+  on_duplicate: z.enum(['skip', 'allow']).default('skip'),
+});
+
 ordersRouter.post(
   '/bulk-upload',
   requireRole('seller'),
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
-    
-    const bulkOrderSchema = z.object({
-      orders: z.array(z.object({
-        order_reference: z.string().optional(),
-        payment_mode: ZPaymentMode,
-        cod_amount: z.number().min(0),
-        declared_value: z.number().min(0),
-        warehouse_id: z.string().uuid().optional(),
-        customer: z.object({
-          name: z.string().min(2),
-          // The same rules the single-order form enforces. Length alone let
-          // "0000000000" and a six-letter pincode through, and an order the
-          // courier cannot deliver is worse than one that never uploaded.
-          phone: z.string().regex(/^[6-9]\d{9}$/, 'Invalid Indian Mobile Number'),
-          email: z.string().email().optional().or(z.literal('')),
-        }),
-        shipping_address: z.object({
-          address_line_1: z.string().min(5),
-          address_line_2: z.string().optional(),
-          city: z.string().min(2),
-          state: z.string().min(2),
-          postal_code: z.string().regex(/^\d{6}$/, 'Pincode must be exactly 6 digits'),
-        }),
-        package: z.object({
-          weight: z.number().positive(),
-          // Optional, but when the file carries them the billed weight is the
-          // greater of dead and volumetric — the same sum the single-order path
-          // does. Without it a large light parcel was billed as if it were small.
-          length: z.number().positive().optional(),
-          width: z.number().positive().optional(),
-          height: z.number().positive().optional(),
-        }),
-        items: z.array(z.object({
-          name: z.string().min(1),
-          quantity: z.number().int().positive(),
-        })).max(50).optional(),
-        /**
-         * What is in the box, and how many units.
-         *
-         * Both are recorded on the order because every shipping label prints
-         * them. Without these the uploader could send a product name and a
-         * quantity and neither would survive: unknown keys are stripped here,
-         * so the column stayed null and the label printed "Product x1" for
-         * every parcel a seller ever imported.
-         */
-        notes: z.string().max(500).optional(),
-        num_pieces: z.number().int().positive().max(999).optional(),
-      })).max(500),
-      /**
-       * What to do when a reference is already on an order, or repeats inside
-       * the file itself.
-       *
-       * `skip` keeps the first and reports the rest, which is what a seller
-       * re-uploading the same export almost always wants. `allow` inserts them
-       * anyway, for the seller who genuinely reuses a reference. There is no
-       * silent default that guesses — the screen asks first.
-       */
-      on_duplicate: z.enum(['skip', 'allow']).default('skip'),
-    });
 
+    // ── Validate the entire payload synchronously ────────────────────────
+    // This is the ONLY thing we do in the HTTP request. Zod catches every
+    // malformed row instantly. The seller gets a precise error immediately
+    // rather than finding out after 10 minutes that row 4,873 had a bad
+    // pincode.
     const { orders, on_duplicate } = bulkOrderSchema.parse(req.body);
 
-    // Checked once for the whole batch rather than per row: a file uploaded
-    // from one screen carries one warehouse, and 500 identical lookups would
-    // be 500 round trips to prove the same thing.
-    for (const id of new Set(orders.map((o) => o.warehouse_id).filter(Boolean))) {
-      await assertOwnWarehouse(sellerId, id as string);
-    }
+    // ── Enqueue and return immediately ──────────────────────────────────
+    // The validated payload is stored in the database. A background worker
+    // picks it up and processes orders one-by-one in strict file order.
+    // The seller is unblocked the instant this returns.
+    const jobId = await enqueueJob(sellerId, orders, on_duplicate);
 
-    /**
-     * Which references the seller already has an order under.
-     *
-     * Asked once for the whole batch. Re-uploading the same export is the most
-     * common way a seller ends up shipping a parcel twice, and nothing stopped
-     * it: `seller_order_id` carries no unique index, so the second upload
-     * silently produced a second set of orders.
-     */
-    const references = orders.map((o) => o.order_reference).filter(Boolean) as string[];
-    const existingRows = references.length
-      ? await query<{ seller_order_id: string }>(
-          `SELECT DISTINCT seller_order_id FROM orders
-            WHERE seller_id = $1 AND seller_order_id = ANY($2::text[])`,
-          [sellerId, references],
-        )
-      : [];
-    const alreadyOnFile = new Set(existingRows.map((r) => r.seller_order_id));
+    console.log(
+      `[bulk-upload] Enqueued job ${jobId} — ${orders.length} orders for seller ${sellerId}`,
+    );
 
-    const results: any[] = [];
-    let successCount = 0;
-    let skippedCount = 0;
-    // References used earlier in this same batch, so a file that repeats a
-    // reference internally is caught alongside one that clashes with the past.
-    const seenInBatch = new Set<string>();
-
-    for (let i = 0; i < orders.length; i++) {
-      const dto = orders[i];
-      const reference = dto.order_reference || null;
-      const isDuplicate = !!reference && (alreadyOnFile.has(reference) || seenInBatch.has(reference));
-      if (reference) seenInBatch.add(reference);
-
-      if (isDuplicate && on_duplicate === 'skip') {
-        skippedCount++;
-        results.push({ index: i, success: false, duplicate: true, error: 'Duplicate order ID — already uploaded' });
-        continue;
-      }
-
-      try {
-        const deadWeightKg = dto.package.weight;
-        const { length, width, height } = dto.package;
-        const volumetric = length && width && height ? (length * width * height) / 5000 : 0;
-        const billedWeight = Math.max(deadWeightKg, volumetric);
-
-        // Recorded, not blocking — the same contract the single-order path has.
-        // Bulk upload used to store a flat zero, which made it a way to put an
-        // order on the system without the fraud engine ever seeing it.
-        const fraud = await runFraudCheck({
-          sellerId,
-          mobile: dto.customer.phone,
-          address: `${dto.shipping_address.address_line_1} ${dto.shipping_address.address_line_2 || ''}`,
-          city: dto.shipping_address.city,
-          state: dto.shipping_address.state,
-          pincode: dto.shipping_address.postal_code,
-          paymentMode: dto.payment_mode,
-          codAmount: dto.cod_amount,
-        });
-
-        await withTransaction(async (client) => {
-          const inserted = await client.query<{ id: string }>(
-            `INSERT INTO orders (
-              seller_id, seller_order_id, status, payment_mode,
-              consignee_name, consignee_phone, consignee_email,
-              consignee_address1, consignee_address2, consignee_city, consignee_state, consignee_pincode,
-              warehouse_id, dead_weight_kg, billed_weight_kg,
-              declared_value, num_pieces, item_description,
-              courier_id, auto_allocated, base_freight, cod_charge, margin_applied, total_freight, cod_amount,
-              fraud_score, fraud_flags
-            ) VALUES (
-              $1,$2,'unprocessed',$3,
-              $4,$5,$6,
-              $7,$8,$9,$10,$11,
-              $12,$13,$14,
-              $15,$16,$17,
-              null,false,0,0,0,0,$18,
-              $19,$20
-            ) RETURNING id`,
-            [
-              sellerId, dto.order_reference || null, dto.payment_mode,
-              dto.customer.name, dto.customer.phone, dto.customer.email || null,
-              dto.shipping_address.address_line_1, dto.shipping_address.address_line_2 || null, dto.shipping_address.city, dto.shipping_address.state, dto.shipping_address.postal_code,
-              dto.warehouse_id || null, deadWeightKg, billedWeight,
-              dto.declared_value, dto.num_pieces ?? 1, dto.notes || null, dto.cod_amount,
-              fraud.score, JSON.stringify(fraud.flags)
-            ]
-          );
-
-          // Line items, when the file carried them. Prices are not in the
-          // upload, so the declared value stays what the seller stated rather
-          // than being recomputed from zeroes.
-          if (dto.items?.length) {
-            for (const item of dto.items) {
-              await client.query(
-                `INSERT INTO order_items (order_id, name, quantity, unit_price) VALUES ($1,$2,$3,0)`,
-                [inserted.rows[0].id, item.name.substring(0, 500), item.quantity],
-              );
-            }
-          }
-        });
-        successCount++;
-        results.push({ index: i, success: true });
-      } catch (err: any) {
-        results.push({ index: i, success: false, error: err.message });
-      }
-    }
-
-    const failedCount = orders.length - successCount - skippedCount;
-    res.status(201).json({
-      message: `Uploaded ${successCount} of ${orders.length} orders`,
-      uploaded: successCount,
-      skipped: skippedCount,
-      failed: failedCount,
+    res.status(202).json({
+      job_id: jobId,
       total: orders.length,
-      results,
+      message: `${orders.length} orders queued for processing. Poll GET /orders/bulk-upload/jobs/${jobId} for progress.`,
     });
   })
+);
+
+/**
+ * List the seller's own bulk-upload jobs, newest first.
+ *
+ * Returns the last 20 jobs. The results array is omitted for list view
+ * (it can be megabytes) — fetch a single job by id for the full detail.
+ */
+ordersRouter.get(
+  '/bulk-upload/jobs',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const rows = await query(
+      `SELECT id, status, total, processed, success_count, skip_count, fail_count,
+              on_duplicate, error, created_at, updated_at, started_at
+       FROM bulk_upload_jobs
+       WHERE seller_id = $1
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [sellerId],
+    );
+    res.json({ jobs: rows });
+  }),
+);
+
+/**
+ * Real-time progress for a single bulk-upload job.
+ *
+ * The frontend polls this every 2 seconds and renders a progress bar.
+ * Once status is 'done' or 'failed', stop polling.
+ *
+ * The per-order `results` array grows as the worker processes each order,
+ * so the frontend always has up-to-date per-row status.
+ */
+ordersRouter.get(
+  '/bulk-upload/jobs/:jobId',
+  requireRole('seller'),
+  ah(async (req: AuthedRequest, res) => {
+    const sellerId = sellerIdOf(req);
+    const { jobId } = req.params;
+
+    const job = await queryOne(
+      `SELECT id, status, total, processed, success_count, skip_count, fail_count,
+              on_duplicate, error, results, created_at, updated_at, started_at
+       FROM bulk_upload_jobs
+       WHERE id = $1 AND seller_id = $2`,
+      [jobId, sellerId],
+    );
+
+    if (!job) throw new ApiError(404, 'Job not found');
+
+    // Compute a friendly progress percentage for the frontend
+    const progressPct = job.total > 0
+      ? Math.min(100, Math.round((job.processed / job.total) * 100))
+      : 0;
+
+    res.json({
+      ...job,
+      progress_pct: progressPct,
+    });
+  }),
 );
 
 ordersRouter.post(
@@ -595,7 +565,7 @@ ordersRouter.get(
   ah(async (req: AuthedRequest, res) => {
     const sellerId = sellerIdOf(req);
     const page = parseInt((req.query.page as string) || '1', 10);
-    const limit = Math.min(parseInt((req.query.limit as string) || '20', 10), 100);
+    const limit = Math.min(parseInt((req.query.limit as string) || '50', 10), 500);
     const offset = (page - 1) * limit;
 
     const filters: string[] = ['o.seller_id = $1'];

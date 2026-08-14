@@ -50,10 +50,32 @@ function AuthContent() {
     setError("");
     setLoading(true);
     try {
-      await login(loginForm.email, loginForm.password);
+      const user = await login(loginForm.email, loginForm.password);
+      
+      const host = window.location.hostname;
+      // Cross-domain logic for production (Error only, no redirect)
+      if (host !== 'localhost' && !host.includes('127.0.0.1')) {
+        let domainError = '';
+        if (user.role === 'super_admin' && !host.startsWith('masteradmin.') && !host.startsWith('superadmin.')) {
+           domainError = 'Access Denied: Please login via masteradmin.mozopost.in';
+        } else if (user.role === 'master_admin' && !host.startsWith('admin.')) {
+           domainError = 'Access Denied: Please login via admin.mozopost.in';
+        } else if (user.role === 'seller' && (host.startsWith('admin.') || host.startsWith('masteradmin.'))) {
+           domainError = 'Access Denied: Sellers must login via seller portal.';
+        }
+
+        if (domainError) {
+          // Clear the tokens that were just set by login()
+          localStorage.removeItem('mozopost_access_token');
+          localStorage.removeItem('mozopost_refresh_token');
+          useAuthStore.setState({ user: null, loading: false });
+          throw new Error(domainError);
+        }
+      }
+
       router.push("/dashboard");
-    } catch (err) {
-      setError(apiErrorMessage(err));
+    } catch (err: any) {
+      setError(err.message.includes('Access Denied') ? err.message : apiErrorMessage(err));
       setLoading(false);
     }
   }
@@ -196,19 +218,6 @@ function AuthContent() {
                 {isLogin ? "Log in to manage your shipments and carriers." : "Start shipping across every courier in minutes."}
               </p>
 
-              {/* social */}
-              <div className="flex flex-col gap-[10px] mb-[22px]">
-                <button
-                  type="button"
-                  className="flex items-center justify-center gap-[10px] w-full border-[1.5px] border-black/10 bg-white cursor-pointer text-[15px] font-semibold p-[13px] rounded-[11px] text-[#1B2113] hover:bg-gray-50 transition-colors"
-                >
-                  <span className="w-[18px] h-[18px] rounded-full" style={{ background: "conic-gradient(#EA4335,#FBBC05,#34A853,#4285F4,#EA4335)" }}></span>
-                  Continue with Google
-                </button>
-              </div>
-              <div className="flex items-center gap-[14px] mb-[22px] text-[#b3a994] text-[12px] font-semibold tracking-[0.05em]">
-                <span className="flex-1 h-[1px] bg-black/10"></span>OR<span className="flex-1 h-[1px] bg-black/10"></span>
-              </div>
 
               {timeoutMsg && (
                 <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-100 text-sm text-red-600 flex items-center gap-2">

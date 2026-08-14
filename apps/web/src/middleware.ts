@@ -8,8 +8,8 @@ export function middleware(request: NextRequest) {
   // ── Detect environment ──────────────────────────────────────
   // Subdomain-based detection (production)
   const isSellerSubdomain    = host.startsWith('seller.');
-  const isAdminSubdomain     = host.startsWith('admin.') || host.startsWith('masteradmin.');
-  const isSuperAdminSubdomain = host.startsWith('superadmin.');
+  const isAdminSubdomain     = host.startsWith('admin.');
+  const isSuperAdminSubdomain = host.startsWith('masteradmin.') || host.startsWith('superadmin.');
   const isPublicDomain       = !isSellerSubdomain && !isAdminSubdomain && !isSuperAdminSubdomain;
 
   // PM2 env-var-based detection (also works in production when subdomains

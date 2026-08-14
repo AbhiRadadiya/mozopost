@@ -35,6 +35,9 @@ import { sellerRateSetupRouter } from './rates/seller-rate-setup';
 import { returnsRouter } from './returns/routes';
 import { paymentCyclesSuperAdminRouter } from './admin/payment-cycles';
 import { startStuckBookingSweeper } from './orders/stuck-booking-recovery';
+import { startBulkUploadWorker } from './workers/bulk-upload-worker';
+import { careersRouter } from './careers/routes';
+import { adminCareersRouter } from './admin/careers';
 import { pool } from './db/pool';
 
 const app = express();
@@ -104,6 +107,7 @@ app.use('/api/v1/returns',                 returnsRouter);
 // ── Shared ────────────────────────────────────────────────────
 app.use('/api/v1/couriers',                couriersRouter);
 app.use('/api/v1/webhooks',                webhooksRouter);
+app.use('/api/v1/careers',                 careersRouter);
 
 // ── Master Admin ──────────────────────────────────────────────
 app.use('/api/v1/admin',                   adminRouter);
@@ -119,6 +123,7 @@ app.use('/api/v1/admin/cod',               adminCodRouter);
 app.use('/api/v1/admin/credit',            adminCreditRouter);
 app.use('/api/v1/admin/base-rates',        adminRatesRouter);
 app.use('/api/v1/admin/seller-rates',      sellerRateSetupRouter);
+app.use('/api/v1/admin/careers',           adminCareersRouter);
 
 // ── Cron Endpoints ──────────────────────────────────────────
 const { codCronRouter } = require('./cod/cron');
@@ -144,4 +149,9 @@ app.listen(env.PORT, () => {
   // charged for a shipment that was never booked. Sweep those up on boot and
   // periodically — see orders/stuck-booking-recovery.ts.
   startStuckBookingSweeper();
+
+  // Background worker: picks bulk-upload jobs off the PostgreSQL queue and
+  // processes orders one-by-one in strict file order. Zero Redis dependency.
+  // See workers/bulk-upload-worker.ts.
+  startBulkUploadWorker();
 });

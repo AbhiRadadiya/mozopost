@@ -319,7 +319,7 @@ export default function ReturnsPage() {
         {/* Main Card */}
         <div className="bg-white rounded-2xl border border-[#EADFC8] shadow-sm overflow-hidden">
           {/* Tab Bar */}
-          <div className="flex items-center justify-between border-b border-[#EADFC8]">
+          <div className="flex items-center justify-between border-b border-[#EADFC8] bg-[#F6F3ED]">
             <div className="flex overflow-x-auto">
               {TABS.map((tab) => (
                 <button
@@ -327,8 +327,8 @@ export default function ReturnsPage() {
                   onClick={() => setActiveTab(tab.value)}
                   className={`flex-shrink-0 flex items-center gap-2 px-5 py-3.5 text-sm font-semibold transition-colors border-b-2 whitespace-nowrap ${
                     activeTab === tab.value
-                      ? "border-[#546B41] text-[#546B41] bg-[#F6F3ED]"
-                      : "border-transparent text-[#8A9270] hover:text-[#2F3A22] hover:bg-[#FAF7F2]"
+                      ? "border-[#546B41] text-[#546B41] bg-[#EBE7DF]"
+                      : "border-transparent text-[#8A9270] hover:text-[#2F3A22] hover:bg-[#EBE7DF]"
                   }`}
                 >
                   {tab.label}
