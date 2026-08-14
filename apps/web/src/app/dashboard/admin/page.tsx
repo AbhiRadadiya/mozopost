@@ -26,6 +26,7 @@ interface Overview {
     pendingKyc: number;
     openTickets: number;
     disputedShipments: number;
+    codBatches: number;
   };
   courierSplit: {
     courier_name: string;
@@ -465,7 +466,7 @@ export default function AdminDashboard() {
                   <div className="text-[13px] font-semibold text-[#2F3A22]">COD batches to settle</div>
                   <div className="text-[11px] text-[#8A9270]">Pending remittance</div>
                 </div>
-                <span className="text-[18px] font-bold font-mono-nb text-[#CA8A04]">0</span>
+                <span className="text-[18px] font-bold font-mono-nb text-[#CA8A04]">{attention.codBatches || 0}</span>
               </Link>
 
             </div>

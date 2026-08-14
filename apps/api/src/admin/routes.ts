@@ -733,9 +733,10 @@ adminRouter.get(
     );
 
     // Attention Needs
-    const pendingKycCount = await queryOne<{count: string}>(`SELECT COUNT(*) FROM users WHERE kyc_status = 'submitted'`);
+    const pendingKycCount = await queryOne<{count: string}>(`SELECT COUNT(*) FROM users WHERE kyc_status IN ('submitted', 'pending') OR status = 'pending_kyc'`);
     const openTicketsCount = await queryOne<{count: string}>(`SELECT COUNT(*) FROM tickets WHERE status = 'open'`);
     const disputedShipmentsCount = await queryOne<{count: string}>(`SELECT COUNT(*) FROM weight_disputes WHERE status = 'open'`);
+    const codBatchesCount = await queryOne<{count: string}>(`SELECT COUNT(*) FROM cod_remittances WHERE status = 'pending'`);
 
     // Courier Split
     const courierSplit = await query(
@@ -755,6 +756,7 @@ adminRouter.get(
         pendingKyc: parseInt(pendingKycCount?.count || '0', 10),
         openTickets: parseInt(openTicketsCount?.count || '0', 10),
         disputedShipments: parseInt(disputedShipmentsCount?.count || '0', 10),
+        codBatches: parseInt(codBatchesCount?.count || '0', 10),
       },
       courierSplit
     });
