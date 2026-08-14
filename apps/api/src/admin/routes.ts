@@ -709,7 +709,8 @@ adminRouter.get(
         (SELECT COALESCE(SUM(total_freight),0)::float FROM orders ${orderDateFilter}) as total_revenue,
         (SELECT COALESCE(SUM(margin_applied),0)::float FROM orders ${orderDateFilter}) as total_margin,
         (SELECT COUNT(*) FROM orders ${orderDateFilter ? orderDateFilter + " AND " : "WHERE "} status = 'delivered') as total_delivered,
-        (SELECT COUNT(*) FROM orders ${orderDateFilter ? orderDateFilter + " AND " : "WHERE "} status::text LIKE 'rto%') as total_rto`,
+        (SELECT COUNT(*) FROM orders ${orderDateFilter ? orderDateFilter + " AND " : "WHERE "} status::text LIKE 'rto%') as total_rto,
+        (SELECT COALESCE(SUM(balance),0)::float FROM wallets) as total_wallet_balance`,
       params
     );
 

@@ -13,6 +13,7 @@ interface Overview {
     total_margin: number;
     total_delivered: string;
     total_rto: string;
+    total_wallet_balance?: number;
   };
   topSellers: {
     id: string;
@@ -263,8 +264,8 @@ export default function AdminDashboard() {
               {parseInt(kpis.total_merchants || "0").toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="text-[11px] text-[#546B41] mt-2 flex items-center font-medium">
-            ▲ 18 this month
+          <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
+            Registered accounts
           </div>
         </div>
 
@@ -278,11 +279,11 @@ export default function AdminDashboard() {
               </span>
             </div>
             <div className="text-[22px] font-bold mt-2.5 font-mono-nb tracking-tight text-[#2F3A22]">
-              {Math.max(0, parseInt(kpis.total_merchants || "0") - 38).toLocaleString("en-IN")}
+              {parseInt(kpis.total_merchants || "0").toLocaleString("en-IN")}
             </div>
           </div>
           <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
-            88% of base
+            Currently active
           </div>
         </div>
 
@@ -296,11 +297,11 @@ export default function AdminDashboard() {
               </span>
             </div>
             <div className="text-[22px] font-bold mt-2.5 font-mono-nb tracking-tight text-[#2F3A22]">
-              ₹{(kpis.total_revenue / 10000000).toFixed(1)}Cr
+              ₹{(kpis.total_revenue || 0).toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="text-[11px] text-[#546B41] mt-2 flex items-center font-medium">
-            ▲ 12.4% MoM
+          <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
+            Total freight billed
           </div>
         </div>
 
@@ -316,11 +317,11 @@ export default function AdminDashboard() {
               </span>
             </div>
             <div className="text-[22px] font-bold mt-2.5 font-mono-nb tracking-tight text-[#2F3A22]">
-              {(ordersNum / 100000).toFixed(2)}L
+              {ordersNum.toLocaleString("en-IN")}
             </div>
           </div>
-          <div className="text-[11px] text-[#546B41] mt-2 flex items-center font-medium">
-            ▲ 9.1% MoM
+          <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
+            Total orders booked
           </div>
         </div>
 
@@ -337,8 +338,8 @@ export default function AdminDashboard() {
               {rtoPct}
             </div>
           </div>
-          <div className="text-[11px] text-[#546B41] mt-2 flex items-center font-medium text-[#DC2626]">
-            ▼ 1.3% MoM
+          <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
+            RTO out of total
           </div>
         </div>
 
@@ -352,11 +353,11 @@ export default function AdminDashboard() {
               </span>
             </div>
             <div className="text-[22px] font-bold mt-2.5 font-mono-nb tracking-tight text-[#2F3A22]">
-              ₹42.6L
+              ₹{(kpis.total_wallet_balance || 0).toLocaleString("en-IN")}
             </div>
           </div>
           <div className="text-[11px] text-[#8A9270] mt-2 flex items-center font-medium">
-            across {Math.max(0, parseInt(kpis.total_merchants || "0") - 38)} sellers
+            across {kpis.total_merchants || "0"} sellers
           </div>
         </div>
       </div>
