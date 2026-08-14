@@ -10,6 +10,7 @@ import {
 import { BILLING_MODES, DEFAULT_BILLING_MODE } from '../config/billing-modes';
 import { identifierField } from '../config/identifiers';
 import { creditWallet, debitWallet } from '../wallet/ledger';
+import { PRICEABLE } from '../rates/repository';
 // ════════════════════════════════════════════════════════════
 // COURIERS — accessible to authenticated sellers (read-only list)
 // ════════════════════════════════════════════════════════════
@@ -132,11 +133,20 @@ adminRouter.post(
       // 4. Create Wallet
       await client.query(`INSERT INTO wallets (seller_id, balance) VALUES ($1, 0)`, [sellerId]);
 
-      // 5. Enable default active couriers
-      await client.query(`
-        INSERT INTO merchant_courier_access (seller_id, courier_id, is_enabled)
-        SELECT $1, id, true FROM couriers WHERE status = 'active'
-      `, [sellerId]);
+      // 5. Seed the seller's courier order with every currently priceable courier.
+      // Uses the same PRICEABLE guard as self-registration (auth/routes.ts) so that
+      // admin-created sellers only see couriers that have both a base rate (cost price)
+      // AND a global rate (default sell price) — identical to what a self-registered
+      // seller receives. Priority is row-number ordered (not the raw couriers.priority
+      // value) to avoid gaps and ties in auto-allocation.
+      await client.query(
+        `INSERT INTO merchant_courier_access (seller_id, courier_id, is_enabled, priority)
+         SELECT $1, c.id, true,
+                ROW_NUMBER() OVER (ORDER BY c.priority ASC, c.name ASC)
+           FROM couriers c
+          WHERE c.status = 'active' AND ${PRICEABLE('c.id')}`,
+        [sellerId],
+      );
     });
 
     res.status(201).json({ message: 'Seller onboarded successfully' });
