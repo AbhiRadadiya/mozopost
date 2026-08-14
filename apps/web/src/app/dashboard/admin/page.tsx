@@ -430,9 +430,9 @@ export default function AdminDashboard() {
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-semibold text-[#2F3A22]">KYC awaiting review</div>
-                  <div className="text-[11px] text-[#8A9270]">3 over SLA</div>
+                  <div className="text-[11px] text-[#8A9270]">Pending applications</div>
                 </div>
-                <span className="text-[18px] font-bold font-mono-nb text-[#D97706]">{attention.pendingKyc}</span>
+                <span className="text-[18px] font-bold font-mono-nb text-[#D97706]">{attention.pendingKyc || 0}</span>
               </Link>
               
               <Link href="/dashboard/admin/disputes" className="flex items-center gap-3 py-2.5 border-b border-[#F0E8D6] hover:opacity-80 transition-opacity">
@@ -441,9 +441,9 @@ export default function AdminDashboard() {
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-semibold text-[#2F3A22]">Open weight disputes</div>
-                  <div className="text-[11px] text-[#8A9270]">₹2.1L contested</div>
+                  <div className="text-[11px] text-[#8A9270]">Requires resolution</div>
                 </div>
-                <span className="text-[18px] font-bold font-mono-nb text-[#B4623F]">{attention.disputedShipments}</span>
+                <span className="text-[18px] font-bold font-mono-nb text-[#B4623F]">{attention.disputedShipments || 0}</span>
               </Link>
 
               <Link href="/dashboard/admin/tickets" className="flex items-center gap-3 py-2.5 border-b border-[#F0E8D6] hover:opacity-80 transition-opacity">
@@ -452,9 +452,9 @@ export default function AdminDashboard() {
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-semibold text-[#2F3A22]">Support tickets open</div>
-                  <div className="text-[11px] text-[#8A9270]">6 high priority</div>
+                  <div className="text-[11px] text-[#8A9270]">Unresolved queries</div>
                 </div>
-                <span className="text-[18px] font-bold font-mono-nb text-[#16A34A]">{attention.openTickets}</span>
+                <span className="text-[18px] font-bold font-mono-nb text-[#16A34A]">{attention.openTickets || 0}</span>
               </Link>
 
               <Link href="/dashboard/admin/cod" className="flex items-center gap-3 py-2.5 border-b border-[#F0E8D6] hover:opacity-80 transition-opacity border-none">
@@ -463,9 +463,9 @@ export default function AdminDashboard() {
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-semibold text-[#2F3A22]">COD batches to settle</div>
-                  <div className="text-[11px] text-[#8A9270]">₹18.9L pending</div>
+                  <div className="text-[11px] text-[#8A9270]">Pending remittance</div>
                 </div>
-                <span className="text-[18px] font-bold font-mono-nb text-[#CA8A04]">7</span>
+                <span className="text-[18px] font-bold font-mono-nb text-[#CA8A04]">0</span>
               </Link>
 
             </div>
