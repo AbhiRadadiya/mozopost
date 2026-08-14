@@ -19,6 +19,56 @@ const registerSchema = z.object({
   gstin: z.string().optional(),
 });
 
+const setupAdminSchema = z.object({
+  setupSecret: z.string(),
+  email: z.string().email(),
+  password: z.string().min(6),
+  role: z.enum(['master_admin', 'super_admin']),
+  firstName: z.string().min(1),
+  lastName: z.string().optional(),
+  phone: z.string().min(10).max(15),
+});
+
+authRouter.post(
+  '/setup-admin',
+  ah(async (req, res) => {
+    const dto = setupAdminSchema.parse(req.body);
+
+    if (dto.setupSecret !== 'mozopost-setup-secret') {
+      throw new ApiError(403, 'Invalid setup secret');
+    }
+
+    const exists = await queryOne(`SELECT id FROM users WHERE email = $1`, [dto.email]);
+    if (exists) throw new ApiError(409, 'Email already registered');
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+
+    const result = await withTransaction(async (client) => {
+      // Get or create default tenant
+      let tenantRes = await client.query(`SELECT id FROM tenants WHERE slug = 'mozopost' LIMIT 1`);
+      let tenantId = tenantRes.rows[0]?.id;
+      if (!tenantId) {
+        const insertTenant = await client.query(
+          `INSERT INTO tenants (name, slug) VALUES ('Mozopost', 'mozopost') RETURNING id`
+        );
+        tenantId = insertTenant.rows[0].id;
+      }
+
+      const userRes = await client.query(
+        `INSERT INTO users (tenant_id, email, phone, password_hash, first_name, last_name, role, status, kyc_status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'active','verified') RETURNING id, email, first_name, last_name, role`,
+        [tenantId, dto.email, dto.phone, passwordHash, dto.firstName, dto.lastName || null, dto.role],
+      );
+      return userRes.rows[0];
+    });
+
+    res.status(201).json({
+      message: `${dto.role} created successfully!`,
+      user: result
+    });
+  }),
+);
+
 authRouter.post(
   '/register',
   ah(async (req, res) => {
