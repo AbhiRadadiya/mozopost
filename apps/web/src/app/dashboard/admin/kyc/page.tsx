@@ -60,7 +60,7 @@ export default function KycPage() {
     load();
   }, [load]);
 
-  const pending = merchants.filter((m) => ["pending", "submitted", "pending_kyc"].includes(m.kyc_status) || m.status === "pending_kyc");
+  const pending = merchants.filter((m) => m.kyc_status !== "rejected" && m.kyc_status !== "verified" && (["pending", "submitted", "pending_kyc"].includes(m.kyc_status) || m.status === "pending_kyc"));
   const approved = merchants.filter((m) => m.kyc_status === "verified");
   const rejected = merchants.filter((m) => m.kyc_status === "rejected");
 
