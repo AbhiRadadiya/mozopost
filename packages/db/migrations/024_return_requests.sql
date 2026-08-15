@@ -42,6 +42,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS set_return_id ON return_requests;
 CREATE TRIGGER set_return_id
   BEFORE INSERT ON return_requests
   FOR EACH ROW
