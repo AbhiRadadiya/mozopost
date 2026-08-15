@@ -267,8 +267,9 @@ export function BulkUploadModal({
         .filter((x: any) => x.res && !x.res.success);
       if (rejected.length) downloadFailed(rejected);
 
-      if (onSuccess) onSuccess();
-
+      // We removed onSuccess() from here because the backend now processes
+      // orders in a background queue. We will instead trigger onSuccess()
+      // when the user clicks 'Done' or 'Close'.
       /**
        * Closes itself when there is nothing left to say.
        *
@@ -287,7 +288,10 @@ export function BulkUploadModal({
       const uploaded = data.uploaded ?? 0;
       const leftOver = (data.skipped ?? 0) + (data.failed ?? 0);
       if (leftOver === 0 && uploaded > 0) {
-        setTimeout(() => onClose(), 1200);
+        setTimeout(() => {
+          if (onSuccess) onSuccess();
+          onClose();
+        }, 1200);
       }
     } catch (err) {
       setFileError(apiErrorMessage(err));
@@ -562,7 +566,10 @@ export function BulkUploadModal({
         <div className="flex justify-end gap-3 w-full">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (onSuccess) onSuccess();
+              onClose();
+            }}
             className={
               summary
                 ? "px-5 py-2.5 rounded-lg bg-[#546B41] text-sm font-semibold text-[#FFF8EC] hover:bg-[#63794E] transition-colors"
