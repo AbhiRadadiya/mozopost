@@ -417,10 +417,10 @@ export default function DashboardHome() {
           icon="▤"
         />
         <StatCard
-          label="Total Freight"
-          value={fmtCurrency(totalFreight)}
-          subLabel="COD Collected"
-          subValue={fmtCurrency(totalCod)}
+          label="GMV"
+          value={fmtCurrency(totalCod)}
+          // subLabel="COD Collected"
+          // subValue={fmtCurrency(totalCod)}
           accent="#6F7E50"
           icon="₹"
         />
