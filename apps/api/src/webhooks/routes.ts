@@ -99,7 +99,11 @@ webhooksRouter.post(
   ah(async (req, res) => {
     // Ekart Webhook Payload Example:
     // { "awb": "FMPC12345678", "status": "Out_For_Delivery", "timestamp": "...", "location": "..." }
-    const { awb, status, location, timestamp, reason } = req.body;
+    const awb = req.body.awb || req.body.wbn || req.body.id;
+    const status = req.body.status;
+    const location = req.body.location;
+    const timestamp = req.body.timestamp || req.body.ctime;
+    const reason = req.body.reason || req.body.desc;
 
     if (!awb || !status) throw new ApiError(400, 'awb and status are required');
 
@@ -162,23 +166,33 @@ webhooksRouter.post(
   '/delhivery',
   ah(async (req, res) => {
     // Delhivery Payload structure: { "Waybill": "...", "Status": { "Status": "Out for Delivery", ... } }
-    const { Waybill, Status } = req.body;
+    const awb = req.body.Waybill || req.body.waybill || req.body.awb || req.body.AWB || req.body.Shipment?.AWB;
+    const statusObj = req.body.Status || req.body.status || req.body.Shipment?.Status || {};
+    const status = typeof statusObj === 'string' ? statusObj : (statusObj.Status || statusObj.status);
+    const location = typeof statusObj === 'object' ? (statusObj.Location || statusObj.location) : '';
+    const instructions = typeof statusObj === 'object' ? (statusObj.Instructions || statusObj.instructions) : '';
 
-    if (!Waybill || !Status?.Status) throw new ApiError(400, 'Waybill and Status are required');
+    if (!awb || !status) {
+       console.log('[WEBHOOK - DELHIVERY] Missing AWB or Status in payload');
+       return res.status(200).json({ success: true, message: 'Payload received but missing awb/status' });
+    }
 
-    const unifiedStatus = normalizeDelhiveryStatus(Status.Status);
-    console.log(`[WEBHOOK - DELHIVERY] Received status ${Status.Status} for AWB ${Waybill}. Mapped to ${unifiedStatus}`);
+    const unifiedStatus = normalizeDelhiveryStatus(status);
+    console.log(`[WEBHOOK - DELHIVERY] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
 
-    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [Waybill]);
-    if (!order) throw new ApiError(404, 'No order found for this AWB');
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
+    if (!order) {
+       console.log(`[WEBHOOK - DELHIVERY] No order found for AWB ${awb}`);
+       return res.status(200).json({ success: true, message: 'Order not found' });
+    }
 
     await query(
       `INSERT INTO tracking_events (order_id, status, location, description, source)
        VALUES ($1,$2,$3,$4,'webhook')`,
-      [order.id, unifiedStatus, Status.Location || '', Status.Instructions || Status.Status],
+      [order.id, unifiedStatus, location || '', instructions || status],
     );
     await query(`UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`, [
-      unifiedStatus, Status.Status, order.id,
+      unifiedStatus, status, order.id,
     ]);
 
     res.json({ success: true, message: 'Delhivery Webhook processed' });
@@ -294,19 +308,22 @@ webhooksRouter.post(
   '/shadowfax',
   ah(async (req, res) => {
     // Shadowfax typically posts a JSON payload containing awb_number and status
-    const { awb_number, status, remarks, location } = req.body;
+    const awb = req.body.awb_number || req.body.awb || req.body.waybill || req.body.id;
+    const status = req.body.status || req.body.current_status || req.body.state;
+    const location = req.body.location || req.body.current_location;
+    const remarks = req.body.remarks || req.body.reason || req.body.description;
 
-    if (!awb_number || !status) {
+    if (!awb || !status) {
        console.log('[WEBHOOK - SHADOWFAX] Missing awb_number or status in payload');
        return res.status(200).json({ success: true, message: 'Payload received but missing awb_number/status' });
     }
 
     const unifiedStatus = normalizeShadowfaxStatus(status);
-    console.log(`[WEBHOOK - SHADOWFAX] Received status ${status} for AWB ${awb_number}. Mapped to ${unifiedStatus}`);
+    console.log(`[WEBHOOK - SHADOWFAX] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
 
-    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb_number]);
+    const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
     if (!order) {
-       console.log(`[WEBHOOK - SHADOWFAX] No order found for AWB ${awb_number}`);
+       console.log(`[WEBHOOK - SHADOWFAX] No order found for AWB ${awb}`);
        return res.status(200).json({ success: true, message: 'Order not found' });
     }
 
