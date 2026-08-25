@@ -326,48 +326,85 @@ webhooksRouter.post(
   ah(async (req, res) => {
     // Shadowfax typically posts a JSON payload containing awb_number and status
     const awb = req.body.awb_number || req.body.awb || req.body.waybill || req.body.id;
+
     const status = req.body.status || req.body.current_status || req.body.state;
+
     const location = req.body.location || req.body.current_location;
+
     const remarks = req.body.remarks || req.body.reason || req.body.description;
 
     if (!awb || !status) {
       console.log("[WEBHOOK - SHADOWFAX] Missing awb_number or status in payload");
-      return res.status(200).json({ success: true, message: "Payload received but missing awb_number/status" });
+
+      return res.status(200).json({
+        success: true,
+        message: "Payload received but missing awb_number/status",
+      });
     }
 
     const unifiedStatus = normalizeShadowfaxStatus(status);
+
     console.log(`[WEBHOOK - SHADOWFAX] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
 
     const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
+
     if (!order) {
       console.log(`[WEBHOOK - SHADOWFAX] No order found for AWB ${awb}`);
-      return res.status(200).json({ success: true, message: "Order not found" });
+
+      return res.status(200).json({
+        success: true,
+        message: "Order not found",
+      });
     }
 
+    // Insert tracking event
     await query(
-      `INSERT INTO tracking_events (order_id, status, location, description, source)
-       VALUES ($1,$2,$3,$4,'webhook')`,
+      `INSERT INTO tracking_events
+        (order_id, status, location, description, source)
+       VALUES
+        ($1, $2::order_status, $3, $4, 'webhook')`,
       [order.id, unifiedStatus, location || "", remarks || status],
     );
+
+    // Update order status
     await query(
-      `UPDATE orders SET status = $1, last_tracking_status = $2, last_tracking_at = NOW(), delivered_at = CASE WHEN $1 = 'delivered' AND delivered_at IS NULL THEN NOW() ELSE delivered_at END WHERE id = $3`,
+      `UPDATE orders
+       SET
+         status = $1::order_status,
+         last_tracking_status = $2,
+         last_tracking_at = NOW(),
+         delivered_at = CASE
+           WHEN $1::order_status = 'delivered'::order_status
+             AND delivered_at IS NULL
+           THEN NOW()
+           ELSE delivered_at
+         END
+       WHERE id = $3`,
       [unifiedStatus, status, order.id],
     );
 
     // Handle NDR
     if (unifiedStatus === "failed") {
       const lastAttempt = await queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text as count FROM ndr_records WHERE order_id = $1`,
+        `SELECT COUNT(*)::text AS count
+         FROM ndr_records
+         WHERE order_id = $1`,
         [order.id],
       );
+
       const attemptNumber = parseInt(lastAttempt?.count || "0", 10) + 1;
-      await query(`INSERT INTO ndr_records (order_id, attempt_number, ndr_reason) VALUES ($1,$2,$3)`, [
-        order.id,
-        attemptNumber,
-        remarks || "Delivery Failed",
-      ]);
+
+      await query(
+        `INSERT INTO ndr_records
+          (order_id, attempt_number, ndr_reason)
+         VALUES ($1, $2, $3)`,
+        [order.id, attemptNumber, remarks || "Delivery Failed"],
+      );
     }
 
-    res.json({ success: true, message: "Shadowfax Webhook processed" });
+    res.json({
+      success: true,
+      message: "Shadowfax Webhook processed",
+    });
   }),
 );
