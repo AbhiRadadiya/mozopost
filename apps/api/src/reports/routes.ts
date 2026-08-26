@@ -302,7 +302,7 @@ reportsRouter.get(
                 COUNT(*)::int AS orders,
                 COUNT(*) FILTER (WHERE status='delivered')::int AS delivered,
                 COUNT(*) FILTER (WHERE status::text LIKE 'rto%')::int AS rto,
-                COALESCE(SUM(total_freight),0)::float AS freight
+                COALESCE(SUM(declared_value),0)::float AS freight
          FROM orders WHERE seller_id=$1 AND created_at >= NOW() - INTERVAL '${days} days'
          GROUP BY day ORDER BY day ASC`,
         [sellerId],

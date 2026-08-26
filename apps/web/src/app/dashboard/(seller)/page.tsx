@@ -300,12 +300,19 @@ export default function DashboardHome() {
   const inTransitRate = pct(inTransit, total);
   const rtoRate = pct(rto, total);
 
-  /* ── Chart data — from API or empty array ──────────────── */
-  const chartData = (analytics?.daily ?? []).map((d: any) => ({
-    day: typeof d.day === "string" ? d.day.slice(5) : String(d.day),
+/* ── Chart data — format date for UI ───────────────────── */
+const chartData = (analytics?.daily ?? []).map((d: any) => {
+  const date = new Date(d.day);
+
+  return {
+    day: date.toLocaleDateString("en-IN", {
+      weekday: "long",
+      timeZone: "Asia/Kolkata",
+    }),
     Orders: Number(d.orders ?? 0),
     GMV: Number(d.freight ?? 0),
-  }));
+  };
+});
 
   /* ── State table — from API or empty ───────────────────── */
   const stateRows = (analytics?.topStates ?? []).map((s: any, idx: number) => ({
