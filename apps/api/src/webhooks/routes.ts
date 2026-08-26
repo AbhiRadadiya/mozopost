@@ -2,6 +2,7 @@ import { Router } from "express";
 import { query, queryOne } from "../db/pool";
 import { ah, ApiError } from "../middleware";
 import { shopifyWebhooksRouter } from "./shopify";
+import { success } from "zod/v4";
 
 export const webhooksRouter = Router();
 
@@ -88,7 +89,7 @@ function normalizeEkartStatus(rawStatus: string): string {
     Cancelled: "cancelled",
   };
 
-  return statusMap[rawStatus] || "in_transit"; // default fallback
+  return statusMap[rawStatus] || ""; // default fallback
 }
 
 /**
@@ -110,6 +111,13 @@ webhooksRouter.post(
 
     const unifiedStatus = normalizeEkartStatus(status);
     console.log(`[WEBHOOK - EKART] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
+
+    if (!!!unifiedStatus) {
+      return res.json({
+        success: false,
+        message: `Unknown Status: ${status}`,
+      });
+    }
 
     const order = await queryOne<any>(`SELECT * FROM orders WHERE awb_number = $1`, [awb]);
     if (!order) throw new ApiError(404, "No order found for this AWB");
@@ -314,7 +322,7 @@ function normalizeShadowfaxStatus(rawStatus: string): string {
     lost: "exception",
     item_misrouted: "exception",
   };
-  return statusMap[rawStatus.toLowerCase().trim()] || "in_transit";
+  return statusMap[rawStatus.toLowerCase().trim()] || "";
 }
 
 /**
@@ -343,6 +351,13 @@ webhooksRouter.post(
     }
 
     const unifiedStatus = normalizeShadowfaxStatus(status);
+
+    if (!unifiedStatus) {
+      return res.json({
+        success: false,
+        message: `Unknown Status: ${status}`,
+      });
+    }
 
     console.log(`[WEBHOOK - SHADOWFAX] Received status ${status} for AWB ${awb}. Mapped to ${unifiedStatus}`);
 
