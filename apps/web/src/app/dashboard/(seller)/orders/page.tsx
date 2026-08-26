@@ -116,6 +116,18 @@ function ProSelect({ label, required, children, ...rest }: React.SelectHTMLAttri
   );
 }
 
+const formatWeight = (weight: number | string) => {
+  const kg = Number(weight);
+
+  if (!Number.isFinite(kg)) return "0 g";
+
+  if (kg < 1) {
+    return `${Math.round(kg * 1000)} g`;
+  }
+
+  return `${kg} kg`;
+};
+
 /* ─────────────────────────────────────────────────────────
    Ship / Schedule Pickup Modal
    ───────────────────────────────────────────────────────── */
@@ -804,53 +816,290 @@ export default function OrdersPage() {
     finally { setLoading(false); }
   }
 
-  const handleExport = async () => {
-    try {
-      const params: any = {};
-      if (status === 'unprocessed') params.status = 'unprocessed,failed';
-      else if (status === 'in_transit') params.status = 'picked,in_transit';
-      else if (status === 'rto') params.status = 'rto_initiated,rto_in_transit,rto_delivered';
-      else if (status !== 'all') params.status = status;
-      if (search) {
-        params.search = search;
-        params.searchMode = searchMode;
-      }
-      if (filters.courierId) params.courierId = filters.courierId;
-      if (filters.startDate) params.startDate = filters.startDate;
-      if (filters.endDate) params.endDate = filters.endDate;
-      if (filters.paymentMode) params.paymentMode = filters.paymentMode;
-      
-      params.export = 'true';
-      
-      const { data } = await api.get('/orders', { params });
-      if (!data.data || data.data.length === 0) {
-        alert('No data to export');
-        return;
-      }
-      
-      const rows = data.data.map((o: any) => ({
-        'Order ID': o.seller_order_id || o.mozopost_order_id,
-        'AWB Number': o.awb_number || '',
-        'Courier': o.courier_name || '',
-        'Status': o.status,
-        'Date': new Date(o.created_at).toLocaleDateString(),
-        'Payment Mode': o.payment_mode,
-        'Customer Name': o.consignee_name,
-        'Customer Phone': o.consignee_phone,
-        'City': o.consignee_city,
-        'State': o.consignee_state,
-        'Pincode': o.consignee_pincode,
-        'Total Amount': o.declared_value || o.total_freight || 0,
-      }));
-      
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Orders");
-      XLSX.writeFile(wb, `Orders_Export_${new Date().toISOString().split('T')[0]}.csv`, { bookType: 'csv' });
-    } catch (err) {
-      alert('Export failed');
+const handleExport = async () => {
+  try {
+    const params: any = {};
+
+    // Status filter
+    if (status === "unprocessed") {
+      params.status = "unprocessed,failed";
+    } else if (status === "in_transit") {
+      params.status = "picked,in_transit";
+    } else if (status === "rto") {
+      params.status = "rto_initiated,rto_in_transit,rto_delivered";
+    } else if (status !== "all") {
+      params.status = status;
     }
-  };
+
+    // Search
+    if (search) {
+      params.search = search;
+      params.searchMode = searchMode;
+    }
+
+    // Filters
+    if (filters.courierId) {
+      params.courierId = filters.courierId;
+    }
+
+    if (filters.startDate) {
+      params.startDate = filters.startDate;
+    }
+
+    if (filters.endDate) {
+      params.endDate = filters.endDate;
+    }
+
+    if (filters.paymentMode) {
+      params.paymentMode = filters.paymentMode;
+    }
+
+    params.export = "true";
+
+    const { data } = await api.get("/orders", {
+      params,
+    });
+
+    if (!data.data || data.data.length === 0) {
+      alert("No data to export");
+      return;
+    }
+
+    // =====================================================
+    // CONVERT API DATA TO IMPORT TEMPLATE FORMAT
+    // =====================================================
+
+    const rows = data.data.map((o: any) => {
+      // Split consignee name into first and last name
+      const fullName = (o.consignee_name || "").trim();
+
+      const nameParts = fullName
+        ? fullName.split(/\s+/)
+        : [];
+
+      const firstName = nameParts[0] || "";
+
+      const lastName =
+        nameParts.length > 1
+          ? nameParts.slice(1).join(" ")
+          : "";
+
+      return {
+        // 1
+        "*Order Id":
+          o.seller_order_id ||
+          o.mozopost_order_id ||
+          "",
+
+        // 2
+        "Pickup Address Id (Optional)":
+          o.warehouse_id || "",
+
+        // 3
+        "*Buyer's Mobile No.":
+          o.consignee_phone || "",
+
+        // 4
+        "*Buyer's First Name":
+          firstName,
+
+        // 5
+        "Buyer's Last Name (Optional)":
+          lastName,
+
+        // 6
+        "Email (Optional)":
+          o.consignee_email || "",
+
+        // 7
+        "*Shipping Complete Address":
+          [
+            o.consignee_address1,
+            o.consignee_address2,
+          ]
+            .filter(Boolean)
+            .join(", "),
+
+        // 8
+        "Shipping Address Landmark (Optional)":
+          "",
+
+        // 9
+        "*Shipping Address Pincode":
+          o.consignee_pincode || "",
+
+        // 10
+        "*Shipping Address City":
+          o.consignee_city || "",
+
+        // 11
+        "*Shipping Address State":
+          o.consignee_state || "",
+
+        // 12
+        "*Shipping Address Country":
+          "India",
+
+        // 13
+        "Billing Complete Address (Optional)":
+          "",
+
+        // 14
+        "Billing Landmark (Optional)":
+          "",
+
+        // 15
+        "Billing Pincode (Optional)":
+          "",
+
+        // 16
+        "Billing City (Optional)":
+          "",
+
+        // 17
+        "Billing State (Optional)":
+          "",
+
+        // 18
+        "Billing Country (Optional)":
+          "",
+
+        // 19
+        "*Product Name":
+          o.item_description || "",
+
+        // 20
+        "*Per Unit Price in INR (Inclusive of Tax)":
+          Number(o.declared_value || 0),
+
+        // 21
+        "*Product Quantity":
+          Number(o.num_pieces || 1),
+
+        // 22
+        "*Master SKU":
+          "",
+
+        // 23
+        "*Payment Method (COD/Prepaid)":
+          o.payment_mode
+            ? String(o.payment_mode).toUpperCase()
+            : "",
+
+        // 24
+        "*Partial COD (Yes/No)":
+          "No",
+
+        // 25
+        "Paid Amount (Rs.)":
+          o.payment_mode?.toLowerCase() === "prepaid"
+            ? Number(o.declared_value || 0)
+            : 0,
+
+        // 26
+        "*Weight Of Shipment (kg)":
+          Number(o.dead_weight_kg || 0),
+
+        // 27
+        "*Length (cm)":
+          o.length_cm !== null &&
+          o.length_cm !== undefined
+            ? Number(o.length_cm)
+            : "",
+
+        // 28
+        "*Breadth (cm)":
+          o.width_cm !== null &&
+          o.width_cm !== undefined
+            ? Number(o.width_cm)
+            : "",
+
+        // 29
+        "*Height (cm)":
+          o.height_cm !== null &&
+          o.height_cm !== undefined
+            ? Number(o.height_cm)
+            : "",
+
+        // 30
+        "Courier ID (Optional)":
+          o.courier_id || "",
+      };
+    });
+
+    // =====================================================
+    // CREATE WORKSHEET
+    // =====================================================
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+
+    // =====================================================
+    // COLUMN WIDTHS
+    // =====================================================
+
+    ws["!cols"] = [
+      { wch: 20 }, // Order Id
+      { wch: 25 }, // Pickup Address Id
+      { wch: 22 }, // Buyer's Mobile
+      { wch: 22 }, // First Name
+      { wch: 28 }, // Last Name
+      { wch: 30 }, // Email
+      { wch: 40 }, // Shipping Address
+      { wch: 32 }, // Shipping Landmark
+      { wch: 25 }, // Shipping Pincode
+      { wch: 22 }, // Shipping City
+      { wch: 25 }, // Shipping State
+      { wch: 22 }, // Shipping Country
+      { wch: 40 }, // Billing Address
+      { wch: 32 }, // Billing Landmark
+      { wch: 25 }, // Billing Pincode
+      { wch: 22 }, // Billing City
+      { wch: 25 }, // Billing State
+      { wch: 22 }, // Billing Country
+      { wch: 40 }, // Product Name
+      { wch: 35 }, // Price
+      { wch: 20 }, // Quantity
+      { wch: 22 }, // SKU
+      { wch: 30 }, // Payment Method
+      { wch: 25 }, // Partial COD
+      { wch: 20 }, // Paid Amount
+      { wch: 25 }, // Weight
+      { wch: 18 }, // Length
+      { wch: 18 }, // Breadth
+      { wch: 18 }, // Height
+      { wch: 25 }, // Courier ID
+    ];
+
+    // =====================================================
+    // CREATE WORKBOOK
+    // =====================================================
+
+    const wb = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      ws,
+      "Order Sheet"
+    );
+
+    // =====================================================
+    // DOWNLOAD XLSX
+    // =====================================================
+
+    XLSX.writeFile(
+      wb,
+      `Orders_Export_${new Date()
+        .toISOString()
+        .split("T")[0]}.xlsx`,
+      {
+        bookType: "xlsx",
+      }
+    );
+  } catch (err) {
+    console.error("Export failed:", err);
+    alert("Export failed");
+  }
+};
 
   function toggleSelect(id: string) {
     setSelected(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
@@ -1211,13 +1460,17 @@ export default function OrdersPage() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <div className="text-[#2F3A22] text-xs font-medium leading-relaxed truncate max-w-[200px]" title={`${o.consignee_name}'s Order Shipment Items`}>
-                            {o.consignee_name}'s Order Shipment Items
-                          </div>
-                          <div className="text-[11px] text-[#8A9270] font-mono-nb mt-1.5">
-                            Qty: 1 · {o.dead_weight_kg} kg
-                          </div>
-                        </TableCell>
+                         <div
+                           className="text-[#2F3A22] text-xs font-medium leading-relaxed truncate max-w-[200px]"
+                           title={`${o.consignee_name}'s Order Shipment Items`}
+                         >
+                           {o.item_description}'s Order Shipment Items
+                         </div>
+                       
+                         <div className="text-[11px] text-[#8A9270] font-mono-nb mt-1.5">
+                           Qty: 1 · {formatWeight(o.dead_weight_kg)}
+                         </div>
+                       </TableCell>
                         <TableCell>
                           <span className={`inline-block text-[10px] font-semibold font-mono-nb px-2 py-0.5 rounded-full border ${s.classes}`}>
                             {s.label}
